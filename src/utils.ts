@@ -100,14 +100,52 @@ export function firstPlayableNoteIndex(
 }
 
 /**
+ * How long a YIN fundamental may be reused when the FFT peak is its harmonic.
+ * YIN is throttled (~40 ms); FFT-only frames in between used to report the
+ * 3rd harmonic (A, for a played D) and reset the sustain timer.
+ */
+export const YIN_HOLDOVER_MS = 100;
+
+/**
+ * Pick one frequency from the YIN reading, the FFT peak, and a recent YIN
+ * fundamental. The cached YIN value is used only when the FFT peak is its
+ * 2× or 3× harmonic, so a new note is not hidden behind the previous pitch.
+ */
+export function resolveMicFrequency(
+  yinFreq: number | null,
+  fftFreq: number | null,
+  recentYinFreq: number | null = null
+): { frequency: number | null; source: string } {
+  if (yinFreq != null && fftFreq != null) {
+    const reconciled = reconcileOctaves(yinFreq, fftFreq);
+    return { frequency: reconciled.frequency, source: reconciled.source };
+  }
+  if (yinFreq != null) {
+    return { frequency: yinFreq, source: 'yin' };
+  }
+  if (recentYinFreq != null && fftFreq != null) {
+    const reconciled = reconcileOctaves(recentYinFreq, fftFreq);
+    // source is exactly 'yin' when the two readings are not 2× or 3× apart.
+    if (reconciled.source !== 'yin') {
+      return { frequency: reconciled.frequency, source: `hold-${reconciled.source}` };
+    }
+    return { frequency: fftFreq, source: 'fft' };
+  }
+  if (fftFreq != null) {
+    return { frequency: fftFreq, source: 'fft' };
+  }
+  return { frequency: null, source: 'none' };
+}
+
+/**
  * Reconcile octave differences between YIN and FFT pitch detection.
- * When one frequency is ~2× or ~3× the other (within ~70 cents), prefer the lower (fundamental).
+ * When one frequency is ~2× or ~3× the other (within 100 cents), prefer the lower (fundamental).
  */
 export function reconcileOctaves(
   yinFreq: number,
   fftFreq: number
 ): { frequency: number; source: string } {
-  const OCTAVE_CENTS_TOLERANCE = 70;
+  const OCTAVE_CENTS_TOLERANCE = 100;
   
   const checkMultiple = (f1: number, f2: number, multiple: number): boolean => {
     const expectedRatio = multiple;
