@@ -1,22 +1,56 @@
 import type { MatchResult } from '../../types';
-import { frequencyToMidi } from '../../utils.ts';
+import { frequencyToMidi, midiToFrequency } from '../../utils.ts';
+
+/**
+ * Mic acceptance for every expected note, flat and sharp.
+ * One semitone. A neighboring white key a whole step away (C or E vs D, ±200¢)
+ * stays outside. A black key exactly one semitone away is on the boundary and
+ * is accepted.
+ */
+export const MIC_FLAT_TOLERANCE_CENTS = 100;
+export const MIC_SHARP_TOLERANCE_CENTS = 100;
+
+/**
+ * Stored settings from the −80/+50 window must not keep rejecting notes.
+ * Mic mode always uses the current ±100¢ window.
+ */
+export function coerceMicTolerance(): {
+  toleranceCents: number;
+  flatToleranceCents: number;
+  sharpToleranceCents: number;
+} {
+  return {
+    toleranceCents: MIC_FLAT_TOLERANCE_CENTS,
+    flatToleranceCents: MIC_FLAT_TOLERANCE_CENTS,
+    sharpToleranceCents: MIC_SHARP_TOLERANCE_CENTS
+  };
+}
+
+/** Partials the mic reports instead of the written fundamental. 2× is the octave. */
+export const EXPECTED_NOTE_HARMONIC_RATIOS = [1 / 2, 2, 3] as const;
+
+/**
+ * One bad frame must not wipe sustain progress. Long enough to cover a
+ * throttled detector frame, short enough that a held wrong note still resets.
+ */
+export const MATCH_DROPOUT_GRACE_MS = 80;
 
 export interface NoteMatchingConfig {
   /**
    * Symmetric fallback when flat/sharp bounds are omitted.
-   * Mic path prefers asymmetric bounds (see flatToleranceCents / sharpToleranceCents).
+   * Mic path passes flatToleranceCents / sharpToleranceCents (±100).
    */
   toleranceCents: number;
   /**
    * How many cents below the target still count as a match (flat side).
    * Defaults to toleranceCents when omitted.
-   * Mic default is wider than sharp (e.g. 80) because detected pitch often reads flat
-   * vs A440 internal tuning / ~A445 pianos.
+   * Mic default is MIC_FLAT_TOLERANCE_CENTS (100) for every expected note.
    */
   flatToleranceCents?: number;
   /**
    * How many cents above the target still count as a match (sharp side).
-   * Defaults to toleranceCents when omitted (typically ~50).
+   * Defaults to toleranceCents when omitted.
+   * Mic default is MIC_SHARP_TOLERANCE_CENTS (100) for every expected note.
    */
   sharpToleranceCents?: number;
   sustainWindowMs: number;
@@ -52,6 +86,42 @@ export function centsToPitchClass(
   return { nearestMidi, centsOff };
 }
 
+export interface ExpectedFrequencyMatch {
+  matched: boolean;
+  /** Cents versus the closest accepted reference, or the closest reference if none match. */
+  centsOff: number;
+}
+
+/**
+ * True when `detectedHz` is within the cents window of the expected note's
+ * pitch class (any octave) or of 1/2×, 2×, or 3× that written note.
+ * The 3× term is what lets a D whose loudest partial is A still count as D.
+ * The same rule is used for every pitch, not only D.
+ */
+export function matchFrequencyToExpected(
+  detectedHz: number,
+  targetMidi: number,
+  a4Hz: number,
+  flatToleranceCents: number,
+  sharpToleranceCents: number
+): ExpectedFrequencyMatch {
+  const continuousMidi = frequencyToContinuousMidi(detectedHz, a4Hz);
+  const pitchClass = ((targetMidi % 12) + 12) % 12;
+  const byPitchClass = centsToPitchClass(continuousMidi, pitchClass);
+  const targetHz = midiToFrequency(targetMidi, a4Hz);
+  const candidates = [byPitchClass.centsOff];
+  for (const ratio of EXPECTED_NOTE_HARMONIC_RATIOS) {
+    candidates.push(1200 * Math.log2(detectedHz / (targetHz * ratio)));
+  }
+
+  const inWindow = candidates.filter((centsOff) =>
+    isWithinCentsTolerance(centsOff, flatToleranceCents, sharpToleranceCents)
+  );
+  const pool = inWindow.length > 0 ? inWindow : candidates;
+  pool.sort((a, b) => Math.abs(a) - Math.abs(b));
+  return { matched: inWindow.length > 0, centsOff: pool[0] };
+}
+
 const RELEASE_DIP_RATIO = 0.75;
 const ATTACK_RATIO = 1.25;
 const QUIET_PEAK = 0.025;
@@ -63,6 +133,8 @@ export class NoteMatcher {
   private matchStartTime: number | null = null;
   private lastMatchTime: number = 0;
   private lastMatchedPitchClass: number | null = null;
+  private lastMatchedMidi: number | null = null;
+  private lastInWindowAt: number | null = null;
   private requiresRelease: boolean = false;
   private releasedSeen: boolean = false;
   private peakAtMatch: number = 0;
@@ -83,6 +155,7 @@ export class NoteMatcher {
   setTargetNote(midiNote: number): void {
     this.currentTargetNote = midiNote;
     this.matchStartTime = null;
+    this.lastInWindowAt = null;
     const newPitchClass = this.getPitchClass(midiNote);
     if (this.lastMatchedPitchClass !== null && newPitchClass !== this.lastMatchedPitchClass) {
       this.clearReleaseGate();
@@ -155,39 +228,48 @@ export class NoteMatcher {
       return this.createResult(false, 0);
     }
 
-    if (!detectedFrequency) {
-      this.matchStartTime = null;
-      return this.createResult(false, 0);
-    }
-
     const a4 = this.config.a4Hz ?? 440;
     const { flatToleranceCents, sharpToleranceCents } = this.getCentsToleranceBounds();
 
-    // Continuous MIDI so slightly-flat pitches (which Math.round to the note below)
-    // can still count as the target pitch class within flatToleranceCents.
-    const continuousMidi = frequencyToContinuousMidi(detectedFrequency, a4);
-    const detectedMidi = frequencyToMidi(detectedFrequency, a4);
-    const targetPitchClass = this.getPitchClass(this.currentTargetNote);
-    const { nearestMidi, centsOff } = centsToPitchClass(continuousMidi, targetPitchClass);
-    const isMatch = isWithinCentsTolerance(centsOff, flatToleranceCents, sharpToleranceCents);
+    if (!detectedFrequency) {
+      return this.holdOrResetSustain(now, null, null);
+    }
 
-    // Still holding the previously matched pitch class (cents-based, not rounded MIDI)
-    if (this.requiresRelease && this.lastMatchedPitchClass !== null) {
-      const held = centsToPitchClass(continuousMidi, this.lastMatchedPitchClass);
-      if (isWithinCentsTolerance(held.centsOff, flatToleranceCents, sharpToleranceCents)) {
+    // Pitch class (any octave) plus 1/2×, 2×, and 3× the written note, ± the
+    // same cents window for every pitch. Continuous MIDI so a flat reading
+    // that would round to the neighbor can still land on the expected class.
+    const evaluation = matchFrequencyToExpected(
+      detectedFrequency,
+      this.currentTargetNote,
+      a4,
+      flatToleranceCents,
+      sharpToleranceCents
+    );
+    const detectedMidi = frequencyToMidi(detectedFrequency, a4);
+
+    // Still holding the note we just accepted, including its octave and 3rd harmonic.
+    // Otherwise a D that the mic reports as A clears the repeat gate and skips ahead.
+    if (this.requiresRelease && this.lastMatchedMidi !== null) {
+      const held = matchFrequencyToExpected(
+        detectedFrequency,
+        this.lastMatchedMidi,
+        a4,
+        flatToleranceCents,
+        sharpToleranceCents
+      );
+      if (held.matched) {
         this.matchStartTime = null;
-        return this.createResult(false, 0, detectedMidi, centsOff);
+        this.lastInWindowAt = null;
+        return this.createResult(false, 0, detectedMidi, evaluation.centsOff);
       }
       this.clearReleaseGate();
     }
 
-    if (!isMatch) {
-      this.matchStartTime = null;
-      // Wrong pitch class / out of tune: clear release gate like the old PC mismatch path
-      this.clearReleaseGate();
-      return this.createResult(false, 0, detectedMidi, centsOff);
+    if (!evaluation.matched) {
+      return this.holdOrResetSustain(now, detectedMidi, evaluation.centsOff);
     }
 
+    this.lastInWindowAt = now;
     if (!this.matchStartTime) {
       this.matchStartTime = now;
     }
@@ -196,13 +278,46 @@ export class NoteMatcher {
     if (sustainedMs >= this.config.sustainWindowMs) {
       this.lastMatchTime = now;
       this.matchStartTime = null;
-      // Record target pitch class (not rounded detection) so flat D still gates as D
-      this.lastMatchedPitchClass = targetPitchClass;
+      this.lastInWindowAt = null;
+      // Record the written note (not the rounded detection) so a flat D, or
+      // a D heard as its 3rd harmonic, still gates the next repeated D.
+      this.lastMatchedPitchClass = this.getPitchClass(this.currentTargetNote);
+      this.lastMatchedMidi = this.currentTargetNote;
       this.armReleaseGate(peakLevel);
-      return this.createResult(true, sustainedMs, nearestMidi, centsOff);
+      return this.createResult(true, sustainedMs, this.currentTargetNote, evaluation.centsOff);
     }
 
-    return this.createResult(false, sustainedMs, detectedMidi, centsOff);
+    return this.createResult(false, sustainedMs, detectedMidi, evaluation.centsOff);
+  }
+
+  /**
+   * Keep a sustain streak alive across a short dropout. Silence does not
+   * unlock a repeated note; a pitch that stays outside the window past the
+   * grace period does.
+   */
+  private holdOrResetSustain(
+    now: number,
+    detectedMidi: number | null,
+    centsOff: number | null
+  ): MatchResult {
+    if (
+      this.matchStartTime != null &&
+      this.lastInWindowAt != null &&
+      now - this.lastInWindowAt <= MATCH_DROPOUT_GRACE_MS
+    ) {
+      return this.createResult(
+        false,
+        now - this.matchStartTime,
+        detectedMidi ?? undefined,
+        centsOff ?? undefined
+      );
+    }
+    this.matchStartTime = null;
+    this.lastInWindowAt = null;
+    if (detectedMidi != null) {
+      this.clearReleaseGate();
+    }
+    return this.createResult(false, 0, detectedMidi ?? undefined, centsOff ?? undefined);
   }
 
   matchInstant(midiNote: number): MatchResult {
@@ -227,6 +342,7 @@ export class NoteMatcher {
       // since the next tap will be a new action
       const pitchClass = this.getPitchClass(midiNote);
       this.lastMatchedPitchClass = pitchClass;
+      this.lastMatchedMidi = midiNote;
       this.clearReleaseGate();
       return this.createResult(true, 0, midiNote, 0);
     } else {
@@ -253,6 +369,8 @@ export class NoteMatcher {
     this.matchStartTime = null;
     this.lastMatchTime = 0;
     this.lastMatchedPitchClass = null;
+    this.lastMatchedMidi = null;
+    this.lastInWindowAt = null;
     this.peakAtMatch = 0;
     this.minPeakSinceMatch = 0;
     this.releaseGateArmedTime = 0;

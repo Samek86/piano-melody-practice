@@ -1,16 +1,19 @@
 import { create } from 'zustand';
 import { Song } from '../types';
+import { coerceMicTolerance } from '../modules/game/NoteMatcher';
 import { DEFAULT_A4_HZ, firstPlayableNoteIndex, latchDetectedFrequency } from '../utils';
 
 const SETTINGS_KEY = 'piano-practice-settings';
 
 function loadSettings() {
+  const mic = coerceMicTolerance();
   const defaults = {
-    /** Symmetric fallback / legacy; sharp side stays near this. */
-    toleranceCents: 50,
-    /** Mic: accept more flat than sharp (detected pitch often reads flat vs A440). */
-    flatToleranceCents: 80,
-    sharpToleranceCents: 50,
+    /** Symmetric fallback. Mic mode uses the same ±100¢ on both sides. */
+    toleranceCents: mic.toleranceCents,
+    /** Mic: cents below the expected note that still count. Same for every pitch. */
+    flatToleranceCents: mic.flatToleranceCents,
+    /** Mic: cents above the expected note that still count. Same for every pitch. */
+    sharpToleranceCents: mic.sharpToleranceCents,
     sustainWindowMs: 200,
     showNoteNames: true,
     showFingerNumbers: false,
@@ -21,9 +24,11 @@ function loadSettings() {
     const raw = localStorage.getItem(SETTINGS_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<typeof defaults>;
+    // Previously saved −80/+50 must not override the ±100¢ window.
     return {
       ...defaults,
       ...parsed,
+      ...coerceMicTolerance(),
       testMode: false,
       a4Hz: DEFAULT_A4_HZ
     };
@@ -70,9 +75,9 @@ interface AppStore {
   // Settings
   settings: {
     toleranceCents: number;
-    /** Mic match: max cents below target (negative side). Wider than sharp by design. */
+    /** Mic match: max cents below the expected note. ±100 for every pitch. */
     flatToleranceCents: number;
-    /** Mic match: max cents above target (positive side). */
+    /** Mic match: max cents above the expected note. ±100 for every pitch. */
     sharpToleranceCents: number;
     sustainWindowMs: number;
     showNoteNames: boolean;
@@ -80,8 +85,8 @@ interface AppStore {
     testMode: boolean;
     /**
      * Internal reference pitch for A4 in Hz (fixed at 440).
-     * Pianos near A4=445 (~+20¢ vs 440) plus mic under-reading need extra flat-side room;
-     * mic tolerance is asymmetric [-flatToleranceCents, +sharpToleranceCents] (default [-80, +50]).
+     * Mic tolerance is ±100 cents around the expected note (and its 1/2×, 2×, 3×),
+     * for every pitch. A whole step (±200¢, such as C or E against D) stays outside.
      */
     a4Hz: number;
   };

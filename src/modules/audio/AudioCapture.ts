@@ -1,4 +1,6 @@
 // Audio capture module
+import { foldHarmonicPeak, peakProminenceDb } from './harmonicFold.ts';
+
 export class AudioCapture {
   private audioContext: AudioContext | null = null;
   private mediaStream: MediaStream | null = null;
@@ -107,94 +109,17 @@ export class AudioCapture {
   /** Calculate how prominent the peak is compared to neighboring bins */
   private calculatePeakProminence(peakBin: number, peakDb: number): number {
     if (!this.freqBuffer) return 0;
-    
-    const checkRadius = 3;
-    let minNeighborDb = 0;
-    let neighborCount = 0;
-    
-    for (let offset = -checkRadius; offset <= checkRadius; offset++) {
-      if (offset === 0) continue;
-      const bin = peakBin + offset;
-      if (bin >= 0 && bin < this.freqBuffer.length) {
-        minNeighborDb += this.freqBuffer[bin];
-        neighborCount++;
-      }
-    }
-    
-    if (neighborCount === 0) return 0;
-    const avgNeighborDb = minNeighborDb / neighborCount;
-    return peakDb - avgNeighborDb;
+    return peakProminenceDb(this.freqBuffer, peakBin, peakDb);
   }
 
   /**
-   * Estimate the fundamental frequency from a strong peak that might be a harmonic.
-   * If the peak F has significant energy near F/2 or F/3, prefer the lower candidate.
+   * Estimate the fundamental when the loudest bin is a 2nd or 3rd harmonic.
+   * Accepts a fundamental as much as 24 dB under the peak, but not a
+   * subharmonic in the rumble band (D4/3 ≈ 98 Hz).
    */
   private estimateFundamental(peakFreq: number, peakDb: number, binHz: number): number {
-    if (!this.freqBuffer || !this.audioContext) return peakFreq;
-    
-    const MIN_RELIABLE_FREQ_HZ = 90;
-    const candidates: Array<{ freq: number; evidence: number }> = [
-      { freq: peakFreq, evidence: 1.0 }
-    ];
-    
-    // Check if peakFreq might be 2nd harmonic (F/2 exists)
-    const halfFreq = peakFreq / 2;
-    if (halfFreq >= MIN_RELIABLE_FREQ_HZ) {
-      const halfEnergy = this.getEnergyNear(halfFreq, binHz, peakDb);
-      if (halfEnergy > 0) {
-        candidates.push({ freq: halfFreq, evidence: halfEnergy });
-      }
-    }
-    
-    // Check if peakFreq might be 3rd harmonic (F/3 exists)
-    const thirdFreq = peakFreq / 3;
-    if (thirdFreq >= MIN_RELIABLE_FREQ_HZ) {
-      const thirdEnergy = this.getEnergyNear(thirdFreq, binHz, peakDb);
-      if (thirdEnergy > 0) {
-        candidates.push({ freq: thirdFreq, evidence: thirdEnergy });
-      }
-    }
-    
-    // Prefer the lowest candidate with significant evidence
-    candidates.sort((a, b) => a.freq - b.freq);
-    for (const candidate of candidates) {
-      if (candidate.evidence > 0.3) {
-        return candidate.freq;
-      }
-    }
-    
-    return peakFreq;
-  }
-
-  /**
-   * Get normalized energy near a target frequency (for harmonic checking).
-   * Returns 0 if no significant energy, or a ratio (0-1) indicating strength relative to referenceDb.
-   */
-  private getEnergyNear(targetFreq: number, binHz: number, referenceDb: number): number {
-    if (!this.freqBuffer) return 0;
-    
-    const targetBin = Math.round(targetFreq / binHz);
-    if (targetBin < 0 || targetBin >= this.freqBuffer.length) return 0;
-    
-    // Check a small window around the target frequency (±3 bins for ~5% tolerance)
-    const windowRadius = 3;
-    let maxDb = -Infinity;
-    
-    for (let offset = -windowRadius; offset <= windowRadius; offset++) {
-      const bin = targetBin + offset;
-      if (bin >= 0 && bin < this.freqBuffer.length) {
-        const db = this.freqBuffer[bin];
-        if (db > maxDb) maxDb = db;
-      }
-    }
-    
-    // Require at least -15 dB relative to the reference peak
-    const relativeDb = maxDb - referenceDb;
-    if (relativeDb < -15) return 0;
-    
-    // Return a normalized evidence score (0-1)
-    return Math.min(1.0, Math.max(0, (relativeDb + 15) / 15));
+    if (!this.freqBuffer) return peakFreq;
+    return foldHarmonicPeak(this.freqBuffer, binHz, peakFreq, peakDb);
   }
 
   getLevel(): { rms: number; peak: number } {

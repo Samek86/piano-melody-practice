@@ -1,6 +1,12 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { NoteMatcher, isWithinCentsTolerance } from './NoteMatcher.ts';
+import {
+  NoteMatcher,
+  isWithinCentsTolerance,
+  coerceMicTolerance,
+  MIC_FLAT_TOLERANCE_CENTS,
+  MIC_SHARP_TOLERANCE_CENTS
+} from './NoteMatcher.ts';
 import { midiToFrequency } from '../../utils.ts';
 
 const C4 = 261.63;
@@ -217,4 +223,111 @@ test('matchInstant ignores cents and stays pitch-class only', () => {
   const instant = matcher.matchInstant(74);
   assert.equal(instant.matched, true);
   assert.equal(instant.centsOff, 0);
+});
+
+const MIC_WINDOW = {
+  flatToleranceCents: MIC_FLAT_TOLERANCE_CENTS,
+  sharpToleranceCents: MIC_SHARP_TOLERANCE_CENTS
+};
+
+function attempt(midi: number, freq: number) {
+  const matcher = createMatcher(MIC_WINDOW);
+  matcher.setTargetNote(midi);
+  return tick(matcher, freq, HIGH, 60);
+}
+
+test('mic tolerance is ±100 cents for every expected note', () => {
+  assert.equal(MIC_FLAT_TOLERANCE_CENTS, 100);
+  assert.equal(MIC_SHARP_TOLERANCE_CENTS, 100);
+  // Saved settings cannot bring back the old −80/+50 window.
+  assert.deepEqual(coerceMicTolerance(), {
+    toleranceCents: 100,
+    flatToleranceCents: 100,
+    sharpToleranceCents: 100
+  });
+});
+
+test('D4 at A440 and at A445 both match the ±100 cent window', () => {
+  const at440 = midiToFrequency(62, 440);
+  const at445 = midiToFrequency(62, 445);
+  assert.equal(attempt(62, at440).matched, true);
+  assert.equal(attempt(62, at445).matched, true);
+});
+
+test('D4 90 cents flat and 60 cents sharp match; just past one semitone does not', () => {
+  const d4 = midiToFrequency(62, 440);
+  assert.equal(attempt(62, freqCents(d4, -90)).matched, true);
+  assert.equal(attempt(62, freqCents(d4, 60)).matched, true);
+  assert.equal(attempt(62, freqCents(d4, -100)).matched, true);
+  assert.equal(attempt(62, freqCents(d4, 100)).matched, true);
+  assert.equal(attempt(62, freqCents(d4, -101)).matched, false);
+  assert.equal(attempt(62, freqCents(d4, 101)).matched, false);
+});
+
+test('a centered semitone (C#4 or D#4) is accepted when D4 is expected', () => {
+  assert.equal(attempt(62, midiToFrequency(61, 440)).matched, true);
+  assert.equal(attempt(62, midiToFrequency(63, 440)).matched, true);
+});
+
+test('D4 detected as its octave, 2nd harmonic, or half frequency matches', () => {
+  const d4 = midiToFrequency(62, 440);
+  assert.equal(attempt(62, d4 * 2).matched, true);
+  assert.equal(attempt(62, d4 / 2).matched, true);
+  assert.equal(attempt(74, midiToFrequency(74, 440) * 2).matched, true);
+});
+
+test('D4 and D5 detected as the 3rd harmonic still match', () => {
+  const d4 = midiToFrequency(62, 440);
+  const d5 = midiToFrequency(74, 440);
+  assert.equal(attempt(62, d4 * 3).matched, true);
+  assert.equal(attempt(62, freqCents(d4 * 3, 60)).matched, true);
+  assert.equal(attempt(62, freqCents(d4 * 3, -90)).matched, true);
+  assert.equal(attempt(74, d5 * 3).matched, true);
+});
+
+test('a clear C4 or E4 is not counted as D4, and A4 is not either', () => {
+  assert.equal(attempt(62, midiToFrequency(60, 440)).matched, false);
+  assert.equal(attempt(62, midiToFrequency(64, 440)).matched, false);
+  assert.equal(attempt(62, midiToFrequency(69, 440)).matched, false);
+  const d4 = midiToFrequency(62, 440);
+  assert.equal(attempt(62, freqCents(d4, -200)).matched, false);
+  assert.equal(attempt(62, freqCents(d4, 200)).matched, false);
+});
+
+test('C4, E4, G4, and C5 use the same ±100 cent window', () => {
+  for (const midi of [60, 64, 67, 72]) {
+    const exact = midiToFrequency(midi, 440);
+    assert.equal(attempt(midi, exact).matched, true, `midi ${midi} exact`);
+    assert.equal(attempt(midi, freqCents(exact, -90)).matched, true, `midi ${midi} -90¢`);
+    assert.equal(attempt(midi, freqCents(exact, 60)).matched, true, `midi ${midi} +60¢`);
+    assert.equal(attempt(midi, freqCents(exact, -200)).matched, false, `midi ${midi} -200¢`);
+    assert.equal(attempt(midi, freqCents(exact, 200)).matched, false, `midi ${midi} +200¢`);
+  }
+});
+
+test('holding D as its 3rd harmonic does not auto-advance a repeated D', () => {
+  const matcher = createMatcher(MIC_WINDOW);
+  matcher.setTargetNote(62);
+  const d4 = midiToFrequency(62, 440);
+  assert.equal(tick(matcher, d4, HIGH, 60).matched, true);
+
+  matcher.setTargetNote(62);
+  const held = tick(matcher, d4 * 3, HIGH, 200);
+  assert.equal(held.matched, false);
+});
+
+test('a short off-pitch blip does not wipe sustain progress toward D', () => {
+  const matcher = createMatcher({ ...MIC_WINDOW, sustainWindowMs: 100 });
+  matcher.setTargetNote(62);
+  const d4 = midiToFrequency(62, 440);
+  const e4 = midiToFrequency(64, 440);
+
+  matcher.checkMatch(d4, HIGH);
+  now += 40;
+  matcher.checkMatch(d4, HIGH);
+  now += 30;
+  matcher.checkMatch(e4, HIGH);
+  now += 40;
+  const result = matcher.checkMatch(d4, HIGH);
+  assert.equal(result.matched, true);
 });

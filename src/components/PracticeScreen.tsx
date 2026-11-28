@@ -6,7 +6,7 @@ import { takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
 import { PitchDetector } from '../modules/audio/PitchDetector';
 import { NoteMatcher, isWithinCentsTolerance } from '../modules/game/NoteMatcher';
 import { SoftKeyboard } from './SoftKeyboard';
-import { midiToNoteName, frequencyToMidi, isRest, firstPlayableNoteIndex, reconcileOctaves } from '../utils';
+import { midiToNoteName, frequencyToMidi, isRest, firstPlayableNoteIndex, resolveMicFrequency, YIN_HOLDOVER_MS } from '../utils';
 
 export const PracticeScreen: React.FC = () => {
   const {
@@ -45,6 +45,7 @@ export const PracticeScreen: React.FC = () => {
   const currentNoteIndexRef = React.useRef(currentNoteIndex);
   const lastMicUiRef = React.useRef(0);
   const wrongNoteTimeoutRef = React.useRef<number | null>(null);
+  const lastYinRef = React.useRef<{ freq: number; at: number } | null>(null);
   React.useEffect(() => {
     currentNoteIndexRef.current = currentNoteIndex;
     // Clear any pending wrong-note timeout when advancing to next note
@@ -286,33 +287,25 @@ export const PracticeScreen: React.FC = () => {
         const buffer = audioCaptureRef.current.getAudioBuffer();
         const yinResult = buffer ? pitchDetectorRef.current.detect(buffer) : null;
 
-        // Combine YIN + FFT with octave reconciliation
-        let frequency: number | null = null;
-        let clarity = 0;
-        let source = 'none';
-        
+        // YIN is throttled; between updates the FFT peak alone used to be a
+        // harmonic (D heard as A) and reset sustain. Reuse a recent YIN
+        // fundamental only when the FFT peak is that harmonic.
         const yinFreq = yinResult?.frequency ?? null;
         const fftFreq = spectrum.frequency;
-        
-        if (yinFreq != null && fftFreq != null) {
-          // Both detectors have a result - reconcile octave differences
-          const reconciled = reconcileOctaves(yinFreq, fftFreq);
-          frequency = reconciled.frequency;
-          source = reconciled.source;
-          clarity = reconciled.source === 'yin' ? (yinResult?.clarity ?? 0.7) : 0.7;
-        } else if (yinFreq != null) {
-          // Only YIN
-          frequency = yinFreq;
-          clarity = yinResult?.clarity ?? 0.7;
-          source = 'yin';
-        } else if (fftFreq != null) {
-          // Only FFT
-          frequency = fftFreq;
-          clarity = 0.7;
-          source = 'fft';
-        }
-
         const now = Date.now();
+        if (yinFreq != null) {
+          lastYinRef.current = { freq: yinFreq, at: now };
+        }
+        const recentYin =
+          yinFreq == null &&
+          lastYinRef.current &&
+          now - lastYinRef.current.at <= YIN_HOLDOVER_MS
+            ? lastYinRef.current.freq
+            : null;
+        const resolved = resolveMicFrequency(yinFreq, fftFreq, recentYin);
+        const frequency = resolved.frequency;
+        const source = resolved.source;
+        const clarity = yinFreq != null ? (yinResult?.clarity ?? 0.7) : frequency != null ? 0.7 : 0;
         if (now - lastMicUiRef.current > 80) {
           lastMicUiRef.current = now;
           setMicLevel(levelPct);

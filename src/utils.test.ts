@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { StaveNote } from 'vexflow';
-import { latchDetectedFrequency, isRest, vexDuration, firstPlayableNoteIndex, reconcileOctaves } from './utils.ts';
+import { latchDetectedFrequency, isRest, vexDuration, firstPlayableNoteIndex, reconcileOctaves, resolveMicFrequency } from './utils.ts';
 import type { Note } from './types.ts';
 
 test('keeps last detected pitch when microphone goes silent', () => {
@@ -209,4 +209,31 @@ test('reconcileOctaves handles near-2× with tolerance', () => {
   const result = reconcileOctaves(294, 585);
   assert.equal(result.frequency, 294);
   assert.ok(result.source.includes('yin'));
+});
+
+test('reconcileOctaves accepts a 3rd harmonic 90 cents sharp of D4', () => {
+  const fundamental = 293.66;
+  const harmonic = fundamental * 3 * Math.pow(2, 90 / 1200);
+  const result = reconcileOctaves(fundamental, harmonic);
+  assert.equal(result.frequency, fundamental);
+  assert.ok(result.source.includes('yin'));
+});
+
+test('resolveMicFrequency keeps a recent D fundamental when FFT is its 3rd harmonic', () => {
+  const result = resolveMicFrequency(null, 293.66 * 3, 293.66);
+  assert.equal(result.frequency, 293.66);
+  assert.ok(result.source.startsWith('hold-'));
+});
+
+test('resolveMicFrequency does not hide a new note behind a stale fundamental', () => {
+  // E4 is not 2× or 3× D4, so the FFT peak is the new note.
+  const result = resolveMicFrequency(null, 329.63, 293.66);
+  assert.equal(result.frequency, 329.63);
+  assert.equal(result.source, 'fft');
+});
+
+test('resolveMicFrequency reports silence when both detectors are empty', () => {
+  const result = resolveMicFrequency(null, null, 293.66);
+  assert.equal(result.frequency, null);
+  assert.equal(result.source, 'none');
 });
