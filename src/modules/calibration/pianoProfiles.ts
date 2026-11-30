@@ -1,7 +1,10 @@
 import {
   clampCalibratedTolerance,
   clampReferenceA4,
+  clampSelectableMidi,
   DEFAULT_CALIBRATED_TOLERANCE_CENTS,
+  DEFAULT_RANGE_HIGH_MIDI,
+  DEFAULT_RANGE_LOW_MIDI,
   DEFAULT_REFERENCE_A4_HZ
 } from './pitchCalibration.ts';
 
@@ -12,6 +15,10 @@ export interface PianoProfile {
   id: string;
   name: string;
   updatedAt: string;
+  /** Lowest key on this piano, MIDI. Default F3. */
+  lowMidi: number;
+  /** Highest key on this piano, MIDI. Default C6. */
+  highMidi: number;
   /** MIDI note as a decimal string → measured Hz. May sit far from that note's standard pitch. */
   notes: Record<string, number>;
 }
@@ -79,10 +86,25 @@ function cleanProfile(value: unknown): PianoProfile | null {
   const raw = value as Partial<PianoProfile>;
   if (typeof raw.id !== 'string' || !ID_OK.test(raw.id)) return null;
   if (typeof raw.name !== 'string' || !cleanName(raw.name)) return null;
+  let lowMidi = clampSelectableMidi(
+    typeof raw.lowMidi === 'number' ? raw.lowMidi : undefined,
+    DEFAULT_RANGE_LOW_MIDI
+  );
+  let highMidi = clampSelectableMidi(
+    typeof raw.highMidi === 'number' ? raw.highMidi : undefined,
+    DEFAULT_RANGE_HIGH_MIDI
+  );
+  if (lowMidi > highMidi) {
+    const swap = lowMidi;
+    lowMidi = highMidi;
+    highMidi = swap;
+  }
   return {
     id: raw.id,
     name: cleanName(raw.name),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+    lowMidi,
+    highMidi,
     notes: cleanNotes(raw.notes)
   };
 }
@@ -169,6 +191,8 @@ export function createProfile(
     id: newProfileId(),
     name: label,
     updatedAt: now,
+    lowMidi: DEFAULT_RANGE_LOW_MIDI,
+    highMidi: DEFAULT_RANGE_HIGH_MIDI,
     notes: {}
   };
   return touch(
@@ -209,6 +233,31 @@ export function deleteProfile(
   const activeId =
     document.activeId === profileId ? profiles[0]?.id ?? null : document.activeId;
   return touch({ ...document, profiles, activeId }, now);
+}
+
+/** Inclusive keyboard span for this profile. An inverted pair is swapped. */
+export function setProfileRange(
+  document: PianoProfileDocument,
+  profileId: string,
+  lowMidi: number,
+  highMidi: number,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  let low = clampSelectableMidi(lowMidi, DEFAULT_RANGE_LOW_MIDI);
+  let high = clampSelectableMidi(highMidi, DEFAULT_RANGE_HIGH_MIDI);
+  if (low > high) {
+    const swap = low;
+    low = high;
+    high = swap;
+  }
+  let found = false;
+  const profiles = document.profiles.map((profile) => {
+    if (profile.id !== profileId) return profile;
+    found = true;
+    return { ...profile, lowMidi: low, highMidi: high, updatedAt: now };
+  });
+  if (!found) return document;
+  return touch({ ...document, profiles }, now);
 }
 
 export function selectProfile(
