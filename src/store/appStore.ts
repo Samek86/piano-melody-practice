@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { Song } from '../types';
 import { coerceMicTolerance } from '../modules/game/NoteMatcher';
-import { DEFAULT_A4_HZ, firstPlayableNoteIndex, latchDetectedFrequency } from '../utils';
+import { DEFAULT_A4_HZ, firstPlayableNoteIndex } from '../utils';
 
 const SETTINGS_KEY = 'piano-practice-settings';
 
@@ -169,11 +169,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   }),
   
   onPitchDetected: (frequency, clarity) => {
-    const prev = get();
     const valid = frequency != null && Number.isFinite(frequency) && frequency > 0;
     set({
-      detectedPitch: latchDetectedFrequency(prev.detectedPitch, frequency),
-      detectedClarity: valid ? clarity : prev.detectedClarity,
+      // The monitor shows this exact Hz. It is the value just passed to judging.
+      detectedPitch: valid ? frequency : null,
+      detectedClarity: valid ? clarity : 0,
       practiceState: valid ? 'detecting' : 'waiting'
     });
   },
