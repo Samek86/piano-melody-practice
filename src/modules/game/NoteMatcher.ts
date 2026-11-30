@@ -1,5 +1,6 @@
 import type { MatchResult } from '../../types';
 import { frequencyToMidi, midiToFrequency } from '../../utils.ts';
+import { clampCalibratedTolerance } from '../calibration/pitchCalibration.ts';
 
 /**
  * Mic acceptance for every expected note, flat and sharp.
@@ -56,6 +57,19 @@ export interface NoteMatchingConfig {
   sustainWindowMs: number;
   debounceMs: number;
   a4Hz?: number;
+  /**
+   * Standard pitch for uncalibrated notes. When omitted, `a4Hz` is used.
+   * The app passes the configured reference (default A4 = 445 Hz).
+   */
+  getA4Hz?: () => number;
+  /**
+   * Measured Hz for a MIDI note, if that key has been calibrated.
+   * Judging compares the mic to this frequency, not to the nearest note name.
+   * A value near some other note's standard pitch is still this note's target.
+   */
+  measuredHzForMidi?: (midi: number) => number | undefined;
+  /** ± cents around the measured frequency. Clamped to 20–50, default 30. */
+  calibratedToleranceCents?: number | (() => number);
 }
 
 /** True when centsOff is within [-flatTolerance, +sharpTolerance]. */
@@ -122,6 +136,36 @@ export function matchFrequencyToExpected(
   return { matched: inWindow.length > 0, centsOff: pool[0] };
 }
 
+/**
+ * Accept `detectedHz` when it is within ±tolerance of the stored measurement,
+ * or of 1/2×, 2×, or 3× that measurement. The written note's standard pitch
+ * is not consulted — a key whose mic reading sits on another note still matches
+ * only around the stored Hz.
+ */
+export function matchCalibratedFrequency(
+  detectedHz: number,
+  measuredHz: number,
+  toleranceCents: number
+): ExpectedFrequencyMatch {
+  if (
+    !Number.isFinite(detectedHz) ||
+    detectedHz <= 0 ||
+    !Number.isFinite(measuredHz) ||
+    measuredHz <= 0
+  ) {
+    return { matched: false, centsOff: Number.POSITIVE_INFINITY };
+  }
+  const windowCents = clampCalibratedTolerance(toleranceCents);
+  const ratios = [1, ...EXPECTED_NOTE_HARMONIC_RATIOS];
+  const candidates = ratios.map((ratio) => 1200 * Math.log2(detectedHz / (measuredHz * ratio)));
+  const inWindow = candidates.filter((centsOff) =>
+    isWithinCentsTolerance(centsOff, windowCents, windowCents)
+  );
+  const pool = inWindow.length > 0 ? inWindow : candidates;
+  pool.sort((a, b) => Math.abs(a) - Math.abs(b));
+  return { matched: inWindow.length > 0, centsOff: pool[0] };
+}
+
 const RELEASE_DIP_RATIO = 0.75;
 const ATTACK_RATIO = 1.25;
 const QUIET_PEAK = 0.025;
@@ -145,7 +189,42 @@ export class NoteMatcher {
     this.config = config;
   }
 
-  /** Resolved flat/sharp windows for the mic match path. */
+  private resolveA4(): number {
+    const custom = this.config.getA4Hz?.();
+    if (custom != null && Number.isFinite(custom) && custom > 0) return custom;
+    return this.config.a4Hz ?? 440;
+  }
+
+  /** Stored Hz for this written note, or undefined when the note is not calibrated. */
+  private measuredHz(midi: number): number | undefined {
+    const hz = this.config.measuredHzForMidi?.(midi);
+    if (hz == null || !Number.isFinite(hz) || hz <= 0) return undefined;
+    return hz;
+  }
+
+  private evaluateFrequency(
+    detectedFrequency: number,
+    midi: number,
+    a4: number,
+    flatToleranceCents: number,
+    sharpToleranceCents: number
+  ): ExpectedFrequencyMatch {
+    const measured = this.measuredHz(midi);
+    if (measured != null) {
+      const raw = this.config.calibratedToleranceCents;
+      const tolerance = typeof raw === 'function' ? raw() : raw;
+      return matchCalibratedFrequency(detectedFrequency, measured, tolerance ?? 30);
+    }
+    return matchFrequencyToExpected(
+      detectedFrequency,
+      midi,
+      a4,
+      flatToleranceCents,
+      sharpToleranceCents
+    );
+  }
+
+  /** Resolved flat/sharp windows for the uncalibrated mic match path. */
   getCentsToleranceBounds(): { flatToleranceCents: number; sharpToleranceCents: number } {
     const flatToleranceCents = this.config.flatToleranceCents ?? this.config.toleranceCents;
     const sharpToleranceCents = this.config.sharpToleranceCents ?? this.config.toleranceCents;
@@ -228,17 +307,18 @@ export class NoteMatcher {
       return this.createResult(false, 0);
     }
 
-    const a4 = this.config.a4Hz ?? 440;
+    const a4 = this.resolveA4();
     const { flatToleranceCents, sharpToleranceCents } = this.getCentsToleranceBounds();
 
     if (!detectedFrequency) {
       return this.holdOrResetSustain(now, null, null);
     }
 
-    // Pitch class (any octave) plus 1/2×, 2×, and 3× the written note, ± the
-    // same cents window for every pitch. Continuous MIDI so a flat reading
-    // that would round to the neighbor can still land on the expected class.
-    const evaluation = matchFrequencyToExpected(
+    // Calibrated notes compare with the stored Hz (±N, plus 1/2×, 2×, 3×).
+    // Uncalibrated notes stay on standard pitch ±100¢ (pitch class and the
+    // same harmonic ratios). A stored value that coincides with another note
+    // is still judged as the expected note's measurement.
+    const evaluation = this.evaluateFrequency(
       detectedFrequency,
       this.currentTargetNote,
       a4,
@@ -250,7 +330,7 @@ export class NoteMatcher {
     // Still holding the note we just accepted, including its octave and 3rd harmonic.
     // Otherwise a D that the mic reports as A clears the repeat gate and skips ahead.
     if (this.requiresRelease && this.lastMatchedMidi !== null) {
-      const held = matchFrequencyToExpected(
+      const held = this.evaluateFrequency(
         detectedFrequency,
         this.lastMatchedMidi,
         a4,

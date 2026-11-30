@@ -46,7 +46,7 @@ function saveSettings(settings: ReturnType<typeof loadSettings>) {
   }
 }
 
-export type AppState = 'idle' | 'song-selection' | 'requesting-mic' | 'practice' | 'paused' | 'complete' | 'error';
+export type AppState = 'idle' | 'song-selection' | 'requesting-mic' | 'practice' | 'paused' | 'complete' | 'error' | 'calibration';
 export type PracticeState = 'waiting' | 'detecting' | 'matching' | 'sustaining' | 'success' | 'wrong-note';
 
 interface AppStore {

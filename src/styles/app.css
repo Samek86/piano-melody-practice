@@ -680,6 +680,297 @@ h2 {
   }
 }
 
+.calibration-back {
+  background: #e8e4d9;
+  color: #1f2937;
+}
+
+.calibration-back:hover:not(:disabled) {
+  background: #ddd8cc;
+}
+
+.calibration-back:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.calibration-card {
+  max-width: 860px;
+}
+
+.calibration-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+}
+
+.calibration-header h1 {
+  margin: 0;
+  text-align: left;
+  font-size: 1.6rem;
+}
+
+.calibration-help {
+  color: #4b5563;
+  font-size: 0.92rem;
+  line-height: 1.5;
+  margin: 12px 0;
+}
+
+.calibration-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: flex-end;
+  margin-bottom: 12px;
+}
+
+.calibration-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: #4b5563;
+  min-width: 140px;
+}
+
+.calibration-field-grow {
+  flex: 1 1 220px;
+}
+
+.calibration-field input,
+.calibration-field select {
+  font: inherit;
+  font-size: 0.95rem;
+  color: #1f2937;
+  background: #fffef7;
+  border: 1px solid #e8e4d9;
+  border-radius: 6px;
+  padding: 8px 10px;
+  min-height: 40px;
+}
+
+.calibration-field input[type='range'] {
+  padding: 0;
+  min-height: 28px;
+}
+
+.calibration-sync {
+  align-self: center;
+  color: #6b7280;
+  font-size: 0.85rem;
+}
+
+.calibration-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 4px 0 12px;
+  color: #1f2937;
+  font-weight: 600;
+}
+
+.calibration-warning,
+.calibration-row-warning {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  margin: 0 0 8px;
+}
+
+.calibration-row-warning {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.calibration-monitor {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  background: #fffef7;
+  padding-bottom: 8px;
+}
+
+.calibration-file {
+  display: none;
+}
+
+.calibration-list {
+  margin-top: 8px;
+}
+
+.calibration-row {
+  display: grid;
+  grid-template-columns: minmax(120px, 1.2fr) minmax(88px, 0.7fr) minmax(88px, 0.7fr) minmax(220px, auto);
+  gap: 8px;
+  align-items: center;
+  padding: 8px 0;
+  border-bottom: 1px solid #e8e4d9;
+}
+
+.calibration-row-head {
+  color: #6b7280;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.calibration-note {
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.calibration-row.is-measuring {
+  background: #eff6ff;
+}
+
+.calibration-row.is-skipped .calibration-note {
+  color: #6b7280;
+}
+
+.calibration-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.calibration-actions .btn {
+  padding: 8px 10px;
+  min-height: 36px;
+  font-size: 13px;
+}
+
+.calibration-listening {
+  color: #1d4ed8;
+  font-size: 0.85rem;
+  font-weight: 600;
+}
+
+.pitch-monitor {
+  background: #fffef7;
+  border: 1px solid #e8e4d9;
+  border-radius: 8px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pitch-monitor-readout {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: baseline;
+  color: #1f2937;
+  font-size: 1.05rem;
+}
+
+.pitch-monitor-readout strong {
+  font-variant-numeric: tabular-nums;
+}
+
+.pitch-gauge-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1fr);
+  gap: 3px;
+}
+
+.pitch-gauge-label {
+  color: #4b5563;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pitch-gauge {
+  position: relative;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #fecaca 0%, #fef3c7 32%, #d1fae5 50%, #fef3c7 68%, #fecaca 100%);
+  border: 1px solid #e8e4d9;
+}
+
+.pitch-gauge-empty {
+  background: #f3f4f6;
+}
+
+.pitch-gauge-center {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 1px;
+  height: 100%;
+  background: #6b7280;
+}
+
+.pitch-gauge-needle {
+  position: absolute;
+  top: -3px;
+  width: 3px;
+  height: 18px;
+  margin-left: -1.5px;
+  background: #1f2937;
+  border-radius: 2px;
+}
+
+.pitch-monitor-compact {
+  padding: 6px 8px;
+  gap: 3px;
+}
+
+.pitch-monitor-compact .pitch-monitor-readout {
+  font-size: 0.85rem;
+}
+
+.pitch-monitor-compact .pitch-gauge {
+  height: 8px;
+}
+
+.pitch-monitor-compact .pitch-gauge-needle {
+  height: 14px;
+  top: -3px;
+}
+
+.pitch-monitor-compact .pitch-gauge-label {
+  font-size: 0.7rem;
+}
+
+@media (max-width: 720px) {
+  .calibration-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .calibration-header h1 {
+    font-size: 1.35rem;
+  }
+
+  .calibration-row,
+  .calibration-row-head {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .calibration-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+  }
+
+  .calibration-row-head span:last-child {
+    display: none;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px) {
+  .pitch-monitor-compact {
+    padding: 2px 6px;
+    gap: 1px;
+  }
+}
+
 .edited-badge {
   display: inline-block;
   margin-left: 6px;

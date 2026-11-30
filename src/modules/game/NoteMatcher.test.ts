@@ -316,6 +316,101 @@ test('holding D as its 3rd harmonic does not auto-advance a repeated D', () => {
   assert.equal(held.matched, false);
 });
 
+test('calibrated D4 stored near A4 matches that measurement, not D4 standard pitch', () => {
+  // The mic consistently reports this D key around A4. Judging must follow the
+  // stored Hz of the expected note, not "whatever note this frequency is nearest".
+  const stored = midiToFrequency(69, 445);
+  const measured = new Map<number, number>([[62, stored]]);
+  const matcher = createMatcher({
+    ...MIC_WINDOW,
+    a4Hz: 440,
+    getA4Hz: () => 445,
+    calibratedToleranceCents: 30,
+    measuredHzForMidi: (midi) => measured.get(midi)
+  });
+
+  matcher.setTargetNote(62);
+  assert.equal(tick(matcher, stored, HIGH, 60).matched, true, 'exact stored Hz');
+
+  matcher.reset();
+  matcher.setTargetNote(62);
+  assert.equal(tick(matcher, freqCents(stored, 30), HIGH, 60).matched, true, '+30¢ of stored');
+
+  matcher.reset();
+  matcher.setTargetNote(62);
+  assert.equal(tick(matcher, freqCents(stored, 31), HIGH, 60).matched, false, '+31¢ of stored');
+
+  matcher.reset();
+  matcher.setTargetNote(62);
+  assert.equal(
+    tick(matcher, midiToFrequency(62, 445), HIGH, 60).matched,
+    false,
+    'standard D4 is not the stored value'
+  );
+
+  for (const ratio of [1 / 2, 2, 3]) {
+    matcher.reset();
+    matcher.setTargetNote(62);
+    assert.equal(tick(matcher, stored * ratio, HIGH, 60).matched, true, `ratio ${ratio}`);
+    matcher.reset();
+    matcher.setTargetNote(62);
+    assert.equal(
+      tick(matcher, freqCents(stored * ratio, 25), HIGH, 60).matched,
+      true,
+      `ratio ${ratio} +25¢`
+    );
+  }
+});
+
+test('the same A-like frequency does not match an uncalibrated neighbor', () => {
+  const stored = midiToFrequency(69, 445);
+  const matcher = createMatcher({
+    ...MIC_WINDOW,
+    getA4Hz: () => 445,
+    calibratedToleranceCents: 30,
+    measuredHzForMidi: (midi) => (midi === 62 ? stored : undefined)
+  });
+  matcher.setTargetNote(64); // E4, not calibrated
+  assert.equal(tick(matcher, stored, HIGH, 60).matched, false);
+  matcher.reset();
+  matcher.setTargetNote(64);
+  const e4 = midiToFrequency(64, 445);
+  assert.equal(tick(matcher, freqCents(e4, 90), HIGH, 60).matched, true);
+  matcher.reset();
+  matcher.setTargetNote(64);
+  assert.equal(tick(matcher, freqCents(e4, 101), HIGH, 60).matched, false);
+});
+
+test('uncalibrated notes follow the configured A4 reference at ±100 cents', () => {
+  const matcher = createMatcher({
+    ...MIC_WINDOW,
+    a4Hz: 440,
+    getA4Hz: () => 445
+  });
+  matcher.setTargetNote(69);
+  assert.equal(tick(matcher, 445, HIGH, 60).matched, true);
+  matcher.reset();
+  matcher.setTargetNote(69);
+  assert.equal(tick(matcher, freqCents(445, -100), HIGH, 60).matched, true);
+  matcher.reset();
+  matcher.setTargetNote(69);
+  assert.equal(tick(matcher, freqCents(445, -101), HIGH, 60).matched, false);
+});
+
+test('holding a calibrated note at its stored harmonic does not auto-advance', () => {
+  const stored = midiToFrequency(69, 445);
+  const matcher = createMatcher({
+    ...MIC_WINDOW,
+    calibratedToleranceCents: 30,
+    measuredHzForMidi: (midi) => (midi === 62 ? stored : undefined)
+  });
+  matcher.setTargetNote(62);
+  assert.equal(tick(matcher, stored, HIGH, 60).matched, true);
+  matcher.setTargetNote(62);
+  const held = tick(matcher, stored * 3, HIGH, 200);
+  assert.equal(held.matched, false);
+});
+
 test('a short off-pitch blip does not wipe sustain progress toward D', () => {
   const matcher = createMatcher({ ...MIC_WINDOW, sustainWindowMs: 100 });
   matcher.setTargetNote(62);

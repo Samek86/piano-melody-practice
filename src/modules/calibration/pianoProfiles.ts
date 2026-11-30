@@ -1,0 +1,375 @@
+import {
+  clampCalibratedTolerance,
+  clampReferenceA4,
+  DEFAULT_CALIBRATED_TOLERANCE_CENTS,
+  DEFAULT_REFERENCE_A4_HZ
+} from './pitchCalibration.ts';
+
+const STORAGE_KEY = 'piano-practice-piano-profiles';
+const ID_OK = /^[A-Za-z0-9_-]{1,80}$/;
+
+export interface PianoProfile {
+  id: string;
+  name: string;
+  updatedAt: string;
+  /** MIDI note as a decimal string → measured Hz. May sit far from that note's standard pitch. */
+  notes: Record<string, number>;
+}
+
+export interface PianoProfileDocument {
+  updatedAt: string;
+  activeId: string | null;
+  referenceA4Hz: number;
+  calibratedToleranceCents: number;
+  profiles: PianoProfile[];
+}
+
+type Listener = () => void;
+const listeners = new Set<Listener>();
+let version = 0;
+
+export function subscribePianoProfiles(listener: Listener): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+export function getPianoProfileVersion(): number {
+  return version;
+}
+
+function emit(): void {
+  version += 1;
+  listeners.forEach((listener) => listener());
+}
+
+export function emptyProfileDocument(): PianoProfileDocument {
+  return {
+    updatedAt: '',
+    activeId: null,
+    referenceA4Hz: DEFAULT_REFERENCE_A4_HZ,
+    calibratedToleranceCents: DEFAULT_CALIBRATED_TOLERANCE_CENTS,
+    profiles: []
+  };
+}
+
+export function newProfileId(now = Date.now()): string {
+  const rand = Math.floor(Math.random() * 36 ** 4).toString(36);
+  return `p${now.toString(36)}${rand}`;
+}
+
+function cleanName(name: string): string {
+  return name.trim().slice(0, 80);
+}
+
+function cleanNotes(value: unknown): Record<string, number> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const notes: Record<string, number> = {};
+  for (const [key, hz] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^\d+$/.test(key)) continue;
+    const midi = Number(key);
+    if (!Number.isInteger(midi) || midi < 0 || midi > 127 || String(midi) !== key) continue;
+    if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < 1 || hz > 20000) continue;
+    notes[key] = hz;
+  }
+  return notes;
+}
+
+function cleanProfile(value: unknown): PianoProfile | null {
+  if (!value || typeof value !== 'object') return null;
+  const raw = value as Partial<PianoProfile>;
+  if (typeof raw.id !== 'string' || !ID_OK.test(raw.id)) return null;
+  if (typeof raw.name !== 'string' || !cleanName(raw.name)) return null;
+  return {
+    id: raw.id,
+    name: cleanName(raw.name),
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+    notes: cleanNotes(raw.notes)
+  };
+}
+
+/** Always returns a usable document. Invalid entries are dropped, never thrown. */
+export function sanitizeProfileDocument(value: unknown): PianoProfileDocument {
+  const empty = emptyProfileDocument();
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return empty;
+  const raw = value as Partial<PianoProfileDocument>;
+  const profiles: PianoProfile[] = [];
+  const seen = new Set<string>();
+  if (Array.isArray(raw.profiles)) {
+    for (const entry of raw.profiles) {
+      const profile = cleanProfile(entry);
+      if (!profile || seen.has(profile.id)) continue;
+      seen.add(profile.id);
+      profiles.push(profile);
+    }
+  }
+  let activeId = typeof raw.activeId === 'string' ? raw.activeId : null;
+  if (activeId && !seen.has(activeId)) activeId = profiles[0]?.id ?? null;
+  return {
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
+    activeId,
+    referenceA4Hz: clampReferenceA4(
+      typeof raw.referenceA4Hz === 'number' ? raw.referenceA4Hz : undefined
+    ),
+    calibratedToleranceCents: clampCalibratedTolerance(
+      typeof raw.calibratedToleranceCents === 'number' ? raw.calibratedToleranceCents : undefined
+    ),
+    profiles
+  };
+}
+
+export function loadProfiles(): PianoProfileDocument {
+  try {
+    if (typeof localStorage === 'undefined') return emptyProfileDocument();
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return emptyProfileDocument();
+    return sanitizeProfileDocument(JSON.parse(raw) as unknown);
+  } catch {
+    return emptyProfileDocument();
+  }
+}
+
+export function saveProfiles(document: PianoProfileDocument): void {
+  const clean = sanitizeProfileDocument(document);
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(clean));
+    }
+  } catch {
+    /* quota / private mode */
+  }
+  emit();
+}
+
+export function activeProfile(document: PianoProfileDocument): PianoProfile | null {
+  return document.profiles.find((profile) => profile.id === document.activeId) ?? null;
+}
+
+export function measuredHzByMidi(document: PianoProfileDocument): Map<number, number> {
+  const map = new Map<number, number>();
+  const profile = activeProfile(document);
+  if (!profile) return map;
+  for (const [key, hz] of Object.entries(profile.notes)) {
+    const midi = Number(key);
+    if (Number.isInteger(midi) && Number.isFinite(hz) && hz > 0) map.set(midi, hz);
+  }
+  return map;
+}
+
+function touch(document: PianoProfileDocument, now: string): PianoProfileDocument {
+  return { ...document, updatedAt: now };
+}
+
+export function createProfile(
+  document: PianoProfileDocument,
+  name: string,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  const label = cleanName(name) || '내 피아노';
+  const profile: PianoProfile = {
+    id: newProfileId(),
+    name: label,
+    updatedAt: now,
+    notes: {}
+  };
+  return touch(
+    {
+      ...document,
+      activeId: profile.id,
+      profiles: [...document.profiles, profile]
+    },
+    now
+  );
+}
+
+export function renameProfile(
+  document: PianoProfileDocument,
+  profileId: string,
+  name: string,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  const label = cleanName(name);
+  if (!label) return document;
+  return touch(
+    {
+      ...document,
+      profiles: document.profiles.map((profile) =>
+        profile.id === profileId ? { ...profile, name: label, updatedAt: now } : profile
+      )
+    },
+    now
+  );
+}
+
+export function deleteProfile(
+  document: PianoProfileDocument,
+  profileId: string,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  const profiles = document.profiles.filter((profile) => profile.id !== profileId);
+  const activeId =
+    document.activeId === profileId ? profiles[0]?.id ?? null : document.activeId;
+  return touch({ ...document, profiles, activeId }, now);
+}
+
+export function selectProfile(
+  document: PianoProfileDocument,
+  profileId: string,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  if (!document.profiles.some((profile) => profile.id === profileId)) return document;
+  return touch({ ...document, activeId: profileId }, now);
+}
+
+/**
+ * Store `hz` as this MIDI note's measurement.
+ * Distance from the expected pitch is irrelevant: a harmonic or a completely
+ * different note is still saved. Invalid numbers (NaN, ≤ 0) are not a measurement.
+ */
+export function setMeasuredNote(
+  document: PianoProfileDocument,
+  profileId: string,
+  midi: number,
+  hz: number,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  if (!Number.isInteger(midi) || midi < 0 || midi > 127) return document;
+  if (!Number.isFinite(hz) || hz < 1 || hz > 20000) return document;
+  let found = false;
+  const profiles = document.profiles.map((profile) => {
+    if (profile.id !== profileId) return profile;
+    found = true;
+    return {
+      ...profile,
+      updatedAt: now,
+      notes: { ...profile.notes, [String(midi)]: hz }
+    };
+  });
+  if (!found) return document;
+  return touch({ ...document, profiles }, now);
+}
+
+export function setReferenceA4(
+  document: PianoProfileDocument,
+  hz: number,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  return touch({ ...document, referenceA4Hz: clampReferenceA4(hz) }, now);
+}
+
+export function setCalibratedTolerance(
+  document: PianoProfileDocument,
+  cents: number,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  return touch(
+    { ...document, calibratedToleranceCents: clampCalibratedTolerance(cents) },
+    now
+  );
+}
+
+export interface ProfileExportFile {
+  kind: 'piano-profile';
+  exportedAt: string;
+  referenceA4Hz: number;
+  calibratedToleranceCents: number;
+  profile: PianoProfile;
+}
+
+export function exportProfileFile(
+  document: PianoProfileDocument,
+  profileId: string,
+  exportedAt = new Date().toISOString()
+): ProfileExportFile | null {
+  const profile = document.profiles.find((item) => item.id === profileId);
+  if (!profile) return null;
+  return {
+    kind: 'piano-profile',
+    exportedAt,
+    referenceA4Hz: document.referenceA4Hz,
+    calibratedToleranceCents: document.calibratedToleranceCents,
+    profile
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
+/**
+ * Import one profile file or a whole document.
+ * Returns null when the JSON is not a profile (the caller shows an error and keeps the current set).
+ * A profile whose notes sit on unexpected pitches is accepted in full.
+ */
+export function importProfileJson(
+  text: string,
+  current: PianoProfileDocument,
+  now = new Date().toISOString()
+): PianoProfileDocument | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text) as unknown;
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed)) return null;
+
+  if (Array.isArray(parsed.profiles)) {
+    const incoming = sanitizeProfileDocument(parsed);
+    if (incoming.profiles.length === 0 && parsed.profiles.length > 0) return null;
+    return mergeProfileDocuments(current, { ...incoming, updatedAt: now });
+  }
+
+  const wrapped = isRecord(parsed.profile) ? parsed.profile : parsed;
+  const profile = cleanProfile(wrapped);
+  if (!profile) return null;
+  const stamped: PianoProfile = { ...profile, updatedAt: now };
+  const base: PianoProfileDocument = {
+    ...current,
+    referenceA4Hz:
+      typeof parsed.referenceA4Hz === 'number'
+        ? clampReferenceA4(parsed.referenceA4Hz)
+        : current.referenceA4Hz,
+    calibratedToleranceCents:
+      typeof parsed.calibratedToleranceCents === 'number'
+        ? clampCalibratedTolerance(parsed.calibratedToleranceCents)
+        : current.calibratedToleranceCents
+  };
+  const others = base.profiles.filter((item) => item.id !== stamped.id);
+  return touch(
+    {
+      ...base,
+      activeId: stamped.id,
+      profiles: [...others, stamped]
+    },
+    now
+  );
+}
+
+/**
+ * Per-id, the newer `updatedAt` wins.
+ * An empty server file does not wipe local profiles unless that empty file is newer
+ * (the user deleted them on another device). Settings follow the newer document.
+ */
+export function mergeProfileDocuments(
+  local: PianoProfileDocument,
+  server: PianoProfileDocument | null
+): PianoProfileDocument {
+  if (server == null) return local;
+  if (server.profiles.length === 0 && local.profiles.length > 0 && !(server.updatedAt > local.updatedAt)) {
+    return local;
+  }
+  const byId = new Map<string, PianoProfile>();
+  for (const profile of server.profiles) byId.set(profile.id, profile);
+  for (const profile of local.profiles) {
+    const other = byId.get(profile.id);
+    if (!other || profile.updatedAt > other.updatedAt) byId.set(profile.id, profile);
+  }
+  const profiles = [...byId.values()].sort((a, b) => a.name.localeCompare(b.name, 'ko'));
+  const preferLocal = local.updatedAt > server.updatedAt;
+  const settings = preferLocal ? local : server;
+  let activeId = settings.activeId;
+  if (activeId && !profiles.some((profile) => profile.id === activeId)) {
+    activeId = profiles[0]?.id ?? null;
+  }
+  return sanitizeProfileDocument({ ...settings, profiles, activeId });
+}

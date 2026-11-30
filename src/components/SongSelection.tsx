@@ -2,11 +2,24 @@ import React from 'react';
 import { useAppStore } from '../store/appStore';
 import { Origin, Difficulty } from '../types';
 import { useOverrideIds, useSongCatalog } from '../modules/editor/songOverrides';
+import { bootstrapAudioCapture } from '../modules/audio/audioSession';
 
 type FilterType = 'all' | Origin | Difficulty;
 
 export const SongSelection: React.FC = () => {
-  const { selectSong, settings, updateSettings } = useAppStore();
+  const { selectSong, settings, updateSettings, setAppState } = useAppStore();
+  const [openingCalibration, setOpeningCalibration] = React.useState(false);
+
+  const openCalibration = async () => {
+    setOpeningCalibration(true);
+    try {
+      await bootstrapAudioCapture();
+    } catch {
+      /* The calibration screen can ask for the microphone again. */
+    }
+    setOpeningCalibration(false);
+    setAppState('calibration');
+  };
   const songs = useSongCatalog();
   const overrideIds = useOverrideIds();
   const [filter, setFilter] = React.useState<FilterType>('beginner');
@@ -27,7 +40,7 @@ export const SongSelection: React.FC = () => {
           연습할 곡을 선택하세요
         </p>
 
-        <div style={{ display: 'flex', justifyContent: 'center', marginBottom: '16px' }}>
+        <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '16px', marginBottom: '16px', flexWrap: 'wrap' }}>
           <label style={{ display: 'flex', alignItems: 'center', cursor: 'pointer', fontSize: '0.95rem', gap: '8px' }}>
             <input
               type="checkbox"
@@ -37,6 +50,14 @@ export const SongSelection: React.FC = () => {
             />
             <span>손가락 번호 표시</span>
           </label>
+          <button
+            type="button"
+            className="btn calibration-back"
+            onClick={() => void openCalibration()}
+            disabled={openingCalibration}
+          >
+            {openingCalibration ? '마이크 준비 중…' : '피아노 음 보정'}
+          </button>
         </div>
 
         <div className="filter-buttons">

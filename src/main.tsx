@@ -1,8 +1,10 @@
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import { syncServerOverrides } from './modules/editor/songServerSync';
+import { syncPianoProfiles } from './modules/calibration/pianoProfileSync';
 
 void syncServerOverrides();
+void syncPianoProfiles();
 
 // Always show crashes on device instead of a silent white screen
 function showFatal(message: string) {
