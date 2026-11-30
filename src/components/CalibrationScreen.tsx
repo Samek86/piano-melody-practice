@@ -1,10 +1,8 @@
 import React from 'react';
 import { AudioCapture } from '../modules/audio/AudioCapture';
-import { PitchDetector } from '../modules/audio/PitchDetector';
+import { createMicPitchDetector, readMicFrame, type MicHoldState } from '../modules/audio/micPipeline';
 import { bootstrapAudioCapture, takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
 import {
-  CAPTURE_MAX_HZ,
-  CAPTURE_MIN_HZ,
   chromaticRange,
   captureOutcome,
   collisionWarningText,
@@ -41,7 +39,7 @@ import {
 import { putServerProfiles, syncPianoProfiles } from '../modules/calibration/pianoProfileSync';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { useSongCatalog } from '../modules/editor/songOverrides';
-import { midiToFrequency, resolveMicFrequency, YIN_HOLDOVER_MS } from '../utils';
+import { midiToFrequency } from '../utils';
 import { midiLabel, PitchMonitor } from './PitchMonitor';
 
 const SERVER_SAVE_DEBOUNCE_MS = 1000;
@@ -151,8 +149,8 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
     let raf = 0;
     let generation = 0;
     let capture: AudioCapture | null = null;
-    let detector: PitchDetector | null = null;
-    let lastYin: { freq: number; at: number } | null = null;
+    let detector: ReturnType<typeof createMicPitchDetector> | null = null;
+    const hold: MicHoldState = { lastYin: null };
     let lastUi = 0;
 
     const loop = (gen: number) => {
@@ -163,20 +161,9 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
         return;
       }
       try {
-        const buffer = capture.getAudioBuffer();
-        const yinResult = buffer ? detector.detect(buffer) : null;
-        const spectrum = capture.getSpectrumPeak({
-          minHz: CAPTURE_MIN_HZ,
-          maxHz: CAPTURE_MAX_HZ,
-          foldHarmonics: false,
-          requireLowProminence: false
-        });
-        const yinFreq = yinResult?.frequency ?? null;
         const now = Date.now();
-        if (yinFreq != null) lastYin = { freq: yinFreq, at: now };
-        const recentYin =
-          yinFreq == null && lastYin && now - lastYin.at <= YIN_HOLDOVER_MS ? lastYin.freq : null;
-        const hz = resolveMicFrequency(yinFreq, spectrum.frequency, recentYin).frequency;
+        const frame = readMicFrame(capture, detector, hold, now);
+        const hz = frame.frequency;
         if (now - lastUi > 50) {
           lastUi = now;
           setLiveHz(hz);
@@ -211,16 +198,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
         capture.cleanup();
         return;
       }
-      detector = new PitchDetector({
-        sampleRate: capture.getSampleRate(),
-        threshold: 0.2,
-        analysisInterval: 40,
-        noiseGate: -68,
-        minFrequency: CAPTURE_MIN_HZ,
-        maxFrequency: CAPTURE_MAX_HZ,
-        minReliableHz: CAPTURE_MIN_HZ,
-        skipLowFrequencyGate: true
-      });
+      detector = createMicPitchDetector(capture.getSampleRate());
       setMicReady(true);
       setMicError(null);
       raf = requestAnimationFrame(() => loop(gen));

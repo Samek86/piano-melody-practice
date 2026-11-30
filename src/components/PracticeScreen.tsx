@@ -3,13 +3,13 @@ import { useAppStore } from '../store/appStore';
 import { ScoreRenderer } from '../modules/ui/ScoreRenderer';
 import { AudioCapture } from '../modules/audio/AudioCapture';
 import { takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
-import { PitchDetector } from '../modules/audio/PitchDetector';
+import { createMicPitchDetector, readMicFrame, type MicHoldState } from '../modules/audio/micPipeline';
 import { NoteMatcher, isWithinCentsTolerance } from '../modules/game/NoteMatcher';
 import { measuredHzByMidi } from '../modules/calibration/pianoProfiles';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { SoftKeyboard } from './SoftKeyboard';
 import { PitchMonitor } from './PitchMonitor';
-import { midiToNoteName, isRest, firstPlayableNoteIndex, resolveMicFrequency, YIN_HOLDOVER_MS } from '../utils';
+import { midiToNoteName, isRest, firstPlayableNoteIndex } from '../utils';
 
 export const PracticeScreen: React.FC = () => {
   const {
@@ -43,7 +43,7 @@ export const PracticeScreen: React.FC = () => {
   const scoreContainerRef = React.useRef<HTMLDivElement>(null);
   const scoreRendererRef = React.useRef<ScoreRenderer | null>(null);
   const audioCaptureRef = React.useRef<AudioCapture | null>(null);
-  const pitchDetectorRef = React.useRef<PitchDetector | null>(null);
+  const pitchDetectorRef = React.useRef<ReturnType<typeof createMicPitchDetector> | null>(null);
   const noteMatcherRef = React.useRef<NoteMatcher | null>(null);
   const animationFrameRef = React.useRef<number | null>(null);
   const appStateRef = React.useRef(appState);
@@ -60,7 +60,7 @@ export const PracticeScreen: React.FC = () => {
   const currentNoteIndexRef = React.useRef(currentNoteIndex);
   const lastMicUiRef = React.useRef(0);
   const wrongNoteTimeoutRef = React.useRef<number | null>(null);
-  const lastYinRef = React.useRef<{ freq: number; at: number } | null>(null);
+  const micHoldRef = React.useRef<MicHoldState>({ lastYin: null });
   React.useEffect(() => {
     currentNoteIndexRef.current = currentNoteIndex;
     // Clear any pending wrong-note timeout when advancing to next note
@@ -187,14 +187,7 @@ export const PracticeScreen: React.FC = () => {
         const actualSampleRate = audioCaptureRef.current.getSampleRate();
         console.log(`[PracticeScreen] Using sample rate: ${actualSampleRate} Hz`);
 
-        pitchDetectorRef.current = new PitchDetector({
-          sampleRate: actualSampleRate,
-          threshold: 0.2, // lower = accept less-periodic piano tones
-          analysisInterval: 40,
-          noiseGate: -68, // phone mic + distant piano is quiet
-          minFrequency: 55,
-          maxFrequency: 2500
-        });
+        pitchDetectorRef.current = createMicPitchDetector(actualSampleRate);
 
         if (!cancelled) startAudioLoop();
       } catch (error) {
@@ -298,52 +291,29 @@ export const PracticeScreen: React.FC = () => {
           return;
         }
 
-        const level = audioCaptureRef.current.getLevel();
-        const spectrum = audioCaptureRef.current.getSpectrumPeak();
-        const levelPct = Math.min(100, Math.round(level.peak * 400));
-
-        const buffer = audioCaptureRef.current.getAudioBuffer();
-        const yinResult = buffer ? pitchDetectorRef.current.detect(buffer) : null;
-
-        // YIN is throttled; between updates the FFT peak alone used to be a
-        // harmonic (D heard as A) and reset sustain. Reuse a recent YIN
-        // fundamental only when the FFT peak is that harmonic.
-        const yinFreq = yinResult?.frequency ?? null;
-        const fftFreq = spectrum.frequency;
         const now = Date.now();
-        if (yinFreq != null) {
-          lastYinRef.current = { freq: yinFreq, at: now };
-        }
-        const recentYin =
-          yinFreq == null &&
-          lastYinRef.current &&
-          now - lastYinRef.current.at <= YIN_HOLDOVER_MS
-            ? lastYinRef.current.freq
-            : null;
-        const resolved = resolveMicFrequency(yinFreq, fftFreq, recentYin);
-        const frequency = resolved.frequency;
-        const source = resolved.source;
-        const clarity = yinFreq != null ? (yinResult?.clarity ?? 0.7) : frequency != null ? 0.7 : 0;
+        const frame = readMicFrame(
+          audioCaptureRef.current,
+          pitchDetectorRef.current,
+          micHoldRef.current,
+          now
+        );
+        const frequency = frame.frequency;
         if (now - lastMicUiRef.current > 80) {
           lastMicUiRef.current = now;
-          setMicLevel(levelPct);
+          setMicLevel(frame.levelPct);
           setMicDebug(
-            `${audioCaptureRef.current.state} pk=${level.peak.toFixed(3)} db=${spectrum.peakDb.toFixed(0)} ${source}${frequency ? ` ${frequency.toFixed(0)}Hz` : ''}`
+            `${audioCaptureRef.current.state} pk=${frame.peak.toFixed(3)} db=${frame.peakDb.toFixed(0)} ${frame.source}${frequency ? ` ${frequency.toFixed(0)}Hz` : ''}`
           );
         }
-        const freqChanged =
-          (frequency == null && lastPublishedFreqRef.current != null) ||
-          (frequency != null &&
-            (lastPublishedFreqRef.current == null ||
-              Math.abs(frequency - lastPublishedFreqRef.current) > 1));
-        if (freqChanged || now - lastPitchPublishRef.current > 100) {
+        if (frequency !== lastPublishedFreqRef.current || now - lastPitchPublishRef.current > 100) {
           lastPitchPublishRef.current = now;
           lastPublishedFreqRef.current = frequency;
-          onPitchDetected(frequency, clarity);
+          onPitchDetected(frequency, frame.clarity);
         }
 
-        // Always call checkMatch to handle both pitch detection and silence
-        const matchResult = noteMatcherRef.current.checkMatch(frequency, level.peak);
+        // Same `frequency` is shown on the pitch monitor and passed to judging.
+        const matchResult = noteMatcherRef.current.checkMatch(frequency, frame.peak);
         const noteIdx = currentNoteIndexRef.current;
 
         if (matchResult.matched) {
