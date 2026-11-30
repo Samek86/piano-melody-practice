@@ -3,14 +3,21 @@ import { AudioCapture } from '../modules/audio/AudioCapture';
 import { PitchDetector } from '../modules/audio/PitchDetector';
 import { bootstrapAudioCapture, takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
 import {
-  calibrationNoteRange,
+  CAPTURE_MAX_HZ,
+  CAPTURE_MIN_HZ,
+  chromaticRange,
   captureOutcome,
   collisionWarningText,
+  DEFAULT_RANGE_HIGH_MIDI,
+  DEFAULT_RANGE_LOW_MIDI,
   findCloseMeasurements,
   formatHz,
   measurementProgress,
   measurementWarning,
   pushCaptureSample,
+  SELECTABLE_RANGE_HIGH_MIDI,
+  SELECTABLE_RANGE_LOW_MIDI,
+  songNotesOutsideRange,
   stableMedianHz,
   startCapture,
   type CaptureSession
@@ -27,6 +34,7 @@ import {
   selectProfile,
   setCalibratedTolerance,
   setMeasuredNote,
+  setProfileRange,
   setReferenceA4,
   type PianoProfileDocument
 } from '../modules/calibration/pianoProfiles';
@@ -60,8 +68,18 @@ function downloadJson(filename: string, data: unknown): void {
 export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }) => {
   const doc = usePianoProfileDocument();
   const songs = useSongCatalog();
-  const notes = React.useMemo(() => calibrationNoteRange(songs), [songs]);
   const profile = activeProfile(doc);
+  const lowMidi = profile?.lowMidi ?? DEFAULT_RANGE_LOW_MIDI;
+  const highMidi = profile?.highMidi ?? DEFAULT_RANGE_HIGH_MIDI;
+  const notes = React.useMemo(() => chromaticRange(lowMidi, highMidi), [lowMidi, highMidi]);
+  const outsideSongNotes = React.useMemo(
+    () => songNotesOutsideRange(songs, lowMidi, highMidi),
+    [songs, lowMidi, highMidi]
+  );
+  const selectableNotes = React.useMemo(
+    () => chromaticRange(SELECTABLE_RANGE_LOW_MIDI, SELECTABLE_RANGE_HIGH_MIDI),
+    []
+  );
   const [nameDraft, setNameDraft] = React.useState('');
   const [a4Draft, setA4Draft] = React.useState(String(doc.referenceA4Hz));
   const [syncText, setSyncText] = React.useState('이 기기의 프로필');
@@ -154,7 +172,12 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
       try {
         const buffer = capture.getAudioBuffer();
         const yinResult = buffer ? detector.detect(buffer) : null;
-        const spectrum = capture.getSpectrumPeak();
+        const spectrum = capture.getSpectrumPeak({
+          minHz: CAPTURE_MIN_HZ,
+          maxHz: CAPTURE_MAX_HZ,
+          foldHarmonics: false,
+          requireLowProminence: false
+        });
         const yinFreq = yinResult?.frequency ?? null;
         const now = Date.now();
         if (yinFreq != null) lastYin = { freq: yinFreq, at: now };
@@ -200,8 +223,10 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
         threshold: 0.2,
         analysisInterval: 40,
         noiseGate: -68,
-        minFrequency: 55,
-        maxFrequency: 2500
+        minFrequency: CAPTURE_MIN_HZ,
+        maxFrequency: CAPTURE_MAX_HZ,
+        minReliableHz: CAPTURE_MIN_HZ,
+        skipLowFrequencyGate: true
       });
       setMicReady(true);
       setMicError(null);
@@ -283,8 +308,9 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
           </button>
         </div>
         <p className="calibration-help">
-          곡에 나오는 음역의 건반을 하나씩 누릅니다. 측정값은 그 건반의 기준으로 저장되며,
-          마이크가 다른 음처럼 들어도 버리지 않습니다. 보정된 음은 측정 주파수 ±
+          피아노의 낮은 음과 높은 음을 고르면 그 사이 건반을 하나씩 측정합니다. 기본은
+          미니 피아노 파3–도6입니다. 측정값은 그 건반의 기준으로 저장되며, 마이크가 다른
+          음이나 다른 옥타브처럼 들어도 버리지 않습니다. 보정된 음은 측정 주파수 ±
           {doc.calibratedToleranceCents}센트(배음 1/2·2·3배 포함) 안에서 맞다고 봅니다.
           아직 측정하지 않은 음은 표준 음고 ±100센트를 사용합니다.
         </p>
@@ -370,6 +396,40 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
               }}
             />
           </label>
+          <label className="calibration-field">
+            낮은 음
+            <select
+              value={lowMidi}
+              disabled={!profile}
+              onChange={(event) => {
+                if (!profile) return;
+                commit(setProfileRange(loadProfiles(), profile.id, Number(event.target.value), highMidi));
+              }}
+            >
+              {selectableNotes.map((midi) => (
+                <option key={midi} value={midi}>
+                  {midiLabel(midi)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="calibration-field">
+            높은 음
+            <select
+              value={highMidi}
+              disabled={!profile}
+              onChange={(event) => {
+                if (!profile) return;
+                commit(setProfileRange(loadProfiles(), profile.id, lowMidi, Number(event.target.value)));
+              }}
+            >
+              {selectableNotes.map((midi) => (
+                <option key={midi} value={midi}>
+                  {midiLabel(midi)}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="calibration-field calibration-field-grow">
             보정된 음 허용 오차 ±{doc.calibratedToleranceCents}센트 (20–50)
             <input
@@ -418,6 +478,13 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
           </button>
           <span className="calibration-sync">{syncText}</span>
         </div>
+
+        {outsideSongNotes.length > 0 && (
+          <p className="calibration-notice">
+            선택한 음역 밖에 곡의 음이 있습니다: {outsideSongNotes.map((midi) => midiLabel(midi)).join(', ')}.
+            음역을 넓히면 그 건반도 보정할 수 있습니다.
+          </p>
+        )}
 
         <div className="calibration-progress">
           측정 {progress.measured} / {progress.total}

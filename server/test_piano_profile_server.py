@@ -41,6 +41,28 @@ def profiles(name: str, d4_hz: float) -> dict:
 
 
 class ProfileStoreTests(unittest.TestCase):
+    def test_omitted_bounds_default_to_f3_c6_and_a_distant_pitch_is_kept(self):
+        with tempfile.TemporaryDirectory() as root:
+            when = datetime(2026, 11, 30, 16, 0, 0)
+            document = profiles('미니', 3500.0)
+            document['profiles'][0]['notes']['53'] = 80.0
+            document['profiles'][0]['notes']['84'] = 4000.0
+            self.assertNotIn('lowMidi', document['profiles'][0])
+            save_profiles(root, document, when)
+            with open(os.path.join(root, 'piano-profiles', 'profiles.json'), encoding='utf-8') as handle:
+                saved = json.load(handle)
+            profile = saved['profiles'][0]
+            self.assertEqual(profile['lowMidi'], 53)
+            self.assertEqual(profile['highMidi'], 84)
+            self.assertEqual(profile['notes']['62'], 3500)
+            self.assertEqual(profile['notes']['53'], 80)
+            self.assertEqual(profile['notes']['84'], 4000)
+
+            inverted = profiles('나쁨', 440.0)
+            inverted['profiles'][0]['lowMidi'] = 84
+            inverted['profiles'][0]['highMidi'] = 53
+            with self.assertRaises(ValueError):
+                save_profiles(root, inverted, when)
     def test_replacing_profiles_copies_the_previous_file_into_a_dated_folder(self):
         with tempfile.TemporaryDirectory() as root:
             when = datetime(2026, 11, 30, 15, 4, 5)

@@ -14,6 +14,7 @@ import {
   selectProfile,
   setCalibratedTolerance,
   setMeasuredNote,
+  setProfileRange,
   setReferenceA4
 } from './pianoProfiles.ts';
 
@@ -39,6 +40,37 @@ beforeEach(() => {
 
 afterEach(() => {
   // leave a fresh map for the next file's tests that install their own storage
+});
+
+test('a new profile defaults to F3–C6 and keeps a measurement an octave off', () => {
+  const now = '2026-11-30T00:00:00.000Z';
+  let doc = createProfile(emptyProfileDocument(), '미니', now);
+  assert.equal(doc.profiles[0].lowMidi, 53);
+  assert.equal(doc.profiles[0].highMidi, 84);
+  doc = setMeasuredNote(doc, doc.activeId!, 62, 3500, now);
+  doc = setMeasuredNote(doc, doc.activeId!, 53, 80, now);
+  doc = setProfileRange(doc, doc.activeId!, 60, 72, now);
+  assert.equal(doc.profiles[0].lowMidi, 60);
+  assert.equal(doc.profiles[0].highMidi, 72);
+  assert.equal(doc.profiles[0].notes['62'], 3500);
+  assert.equal(doc.profiles[0].notes['53'], 80);
+  saveProfiles(doc);
+  const loaded = loadProfiles();
+  assert.equal(loaded.profiles[0].lowMidi, 60);
+  assert.equal(loaded.profiles[0].notes['62'], 3500);
+
+  const legacy = {
+    updatedAt: now,
+    activeId: 'home',
+    referenceA4Hz: 445,
+    calibratedToleranceCents: 30,
+    profiles: [{ id: 'home', name: '이전', updatedAt: now, notes: { '62': 900 } }]
+  };
+  saveProfiles(legacy as unknown as typeof doc);
+  const upgraded = loadProfiles();
+  assert.equal(upgraded.profiles[0].lowMidi, 53);
+  assert.equal(upgraded.profiles[0].highMidi, 84);
+  assert.equal(upgraded.profiles[0].notes['62'], 900);
 });
 
 test('empty document uses A4 = 445 Hz and a ±30 cent calibrated window', () => {

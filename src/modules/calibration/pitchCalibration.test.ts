@@ -2,20 +2,27 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { midiToFrequency } from '../../utils.ts';
 import {
+  CAPTURE_MAX_HZ,
+  CAPTURE_MIN_HZ,
   CAPTURE_TIMEOUT_MS,
   CAPTURE_WINDOW_MS,
   calibrationNoteRange,
   captureOutcome,
+  chromaticRange,
   collisionWarningText,
+  DEFAULT_RANGE_HIGH_MIDI,
+  DEFAULT_RANGE_LOW_MIDI,
   describeLivePitch,
   findCloseMeasurements,
   formatCents,
   formatHz,
   gaugePercent,
+  isCapturableFrequency,
   measurementProgress,
   measurementWarning,
   medianHz,
   pushCaptureSample,
+  songNotesOutsideRange,
   stableMedianHz,
   startCapture
 } from './pitchCalibration.ts';
@@ -76,6 +83,45 @@ test('measurements within about 60 cents warn, and a whole tone apart does not',
     [62, 69]
   );
   assert.match(collisionWarningText(pairs[0]), /60센트/);
+});
+
+test('capture keeps any pitch from 80 to 4000 Hz and ignores the expected note', () => {
+  assert.equal(isCapturableFrequency(CAPTURE_MIN_HZ), true);
+  assert.equal(isCapturableFrequency(CAPTURE_MAX_HZ), true);
+  assert.equal(isCapturableFrequency(CAPTURE_MIN_HZ - 0.1), false);
+  assert.equal(isCapturableFrequency(CAPTURE_MAX_HZ + 0.1), false);
+  assert.equal(isCapturableFrequency(null), false);
+
+  // Measuring D4. The mic reports about an octave low, then a high partial.
+  let session = startCapture(62, 0);
+  session = pushCaptureSample(session, 100, 80);
+  session = pushCaptureSample(session, 200, 147);
+  session = pushCaptureSample(session, 400, 3500);
+  session = pushCaptureSample(session, 500, 50);
+  session = pushCaptureSample(session, 600, 5000);
+  assert.deepEqual(
+    session.samples.map((sample) => sample.hz),
+    [80, 147, 3500]
+  );
+  assert.equal(session.midi, 62);
+  // The early frames are the attack. The settled reading is kept even though it is not D4.
+  assert.equal(stableMedianHz(session.samples), 3500);
+});
+
+test('default keyboard is F3–C6 and song notes outside that choice are listed', () => {
+  assert.equal(DEFAULT_RANGE_LOW_MIDI, 53);
+  assert.equal(DEFAULT_RANGE_HIGH_MIDI, 84);
+  const keys = chromaticRange(DEFAULT_RANGE_LOW_MIDI, DEFAULT_RANGE_HIGH_MIDI);
+  assert.equal(keys.length, 32);
+  assert.equal(keys[0], 53);
+  assert.equal(keys[keys.length - 1], 84);
+
+  const songs = [
+    { notes: [{ pitch: 48 }, { pitch: 60 }, { rest: true }, { pitch: 86 }] },
+    { notes: [{ pitch: 84 }, { pitch: 48 }] }
+  ];
+  assert.deepEqual(songNotesOutsideRange(songs, 53, 84), [48, 86]);
+  assert.deepEqual(songNotesOutsideRange(songs, 48, 86), []);
 });
 
 test('note range is every chromatic step from the lowest song pitch to the highest', () => {

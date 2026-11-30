@@ -14,6 +14,24 @@ export const MAX_CALIBRATED_TOLERANCE_CENTS = 50;
 export const CLOSE_MEASUREMENT_CENTS = 60;
 
 /**
+ * Kawai 32-key mini piano, F3–C6. Profiles default to this span and can widen it.
+ * F3 is MIDI 53, C6 is MIDI 84 (32 chromatic keys).
+ */
+export const DEFAULT_RANGE_LOW_MIDI = 53;
+export const DEFAULT_RANGE_HIGH_MIDI = 84;
+/** Lowest and highest notes the range selectors offer (A0–C8). */
+export const SELECTABLE_RANGE_LOW_MIDI = 21;
+export const SELECTABLE_RANGE_HIGH_MIDI = 108;
+
+/**
+ * Calibration keeps any detected pitch in this band, including readings an
+ * octave or more away from the key being measured. Outside the band is silence
+ * or a detector glitch, not a rejected note.
+ */
+export const CAPTURE_MIN_HZ = 80;
+export const CAPTURE_MAX_HZ = 4000;
+
+/**
  * After the first detected frame, keep listening this long and store the median
  * of the settled part. Long enough to skip the attack, short enough to hold a key.
  */
@@ -60,12 +78,17 @@ export function startCapture(midi: number, now: number): CaptureSession {
   return { midi, startedAt: now, toneStartedAt: null, samples: [] };
 }
 
+/** True for any finite Hz in the capture band. The expected MIDI note is not consulted. */
+export function isCapturableFrequency(hz: number | null | undefined): hz is number {
+  return typeof hz === 'number' && Number.isFinite(hz) && hz >= CAPTURE_MIN_HZ && hz <= CAPTURE_MAX_HZ;
+}
+
 export function pushCaptureSample(
   session: CaptureSession,
   now: number,
   hz: number | null
 ): CaptureSession {
-  if (hz == null || !Number.isFinite(hz) || hz <= 0) return session;
+  if (!isCapturableFrequency(hz)) return session;
   return {
     ...session,
     toneStartedAt: session.toneStartedAt ?? now,
@@ -119,9 +142,40 @@ export function calibrationNoteRange(songs: SongPitchSource[]): number[] {
     }
   }
   if (!Number.isFinite(min) || !Number.isFinite(max)) return [];
+  return chromaticRange(min, max);
+}
+
+export function clampSelectableMidi(value: number | undefined, fallback: number): number {
+  if (value == null || !Number.isFinite(value)) return fallback;
+  const midi = Math.round(value);
+  return Math.min(SELECTABLE_RANGE_HIGH_MIDI, Math.max(SELECTABLE_RANGE_LOW_MIDI, midi));
+}
+
+/** Chromatic MIDI notes from low to high, inclusive. */
+export function chromaticRange(lowMidi: number, highMidi: number): number[] {
+  const low = Math.round(lowMidi);
+  const high = Math.round(highMidi);
+  if (!Number.isFinite(low) || !Number.isFinite(high) || high < low) return [];
   const notes: number[] = [];
-  for (let midi = min; midi <= max; midi += 1) notes.push(midi);
+  for (let midi = low; midi <= high; midi += 1) notes.push(midi);
   return notes;
+}
+
+/** Song pitches that sit outside the profile's chosen keyboard. Gaps between song notes are not listed. */
+export function songNotesOutsideRange(
+  songs: SongPitchSource[],
+  lowMidi: number,
+  highMidi: number
+): number[] {
+  const found = new Set<number>();
+  for (const song of songs) {
+    for (const note of song.notes) {
+      if (note.rest || note.pitch == null || !Number.isFinite(note.pitch)) continue;
+      const midi = Math.round(note.pitch);
+      if (midi < lowMidi || midi > highMidi) found.add(midi);
+    }
+  }
+  return [...found].sort((a, b) => a - b);
 }
 
 export function measurementProgress(

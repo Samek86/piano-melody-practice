@@ -8,6 +8,16 @@ export interface PitchDetectionConfig {
   noiseGate: number;
   minFrequency?: number;
   maxFrequency?: number;
+  /**
+   * Lowest frequency kept after detection. Practice stays at 90 Hz so rumble
+   * is not reported as a note. Calibration sets this to the capture floor.
+   */
+  minReliableHz?: number;
+  /**
+   * Skip the low-frequency clarity gate. Calibration uses this so a toy piano
+   * whose pitch is far from the written note is still reported.
+   */
+  skipLowFrequencyGate?: boolean;
 }
 
 export class PitchDetector {
@@ -17,11 +27,15 @@ export class PitchDetector {
   private lastDetectionTime = 0;
   private readonly minFrequency: number;
   private readonly maxFrequency: number;
+  private readonly minReliableHz: number;
+  private readonly skipLowFrequencyGate: boolean;
 
   constructor(config: PitchDetectionConfig) {
     this.config = config;
     this.minFrequency = config.minFrequency ?? 55;
     this.maxFrequency = config.maxFrequency ?? 2500;
+    this.minReliableHz = config.minReliableHz ?? 90;
+    this.skipLowFrequencyGate = config.skipLowFrequencyGate ?? false;
     this.detectPitch = PitchFinder.YIN({
       sampleRate: config.sampleRate,
       threshold: config.threshold
@@ -57,15 +71,14 @@ export class PitchDetector {
       clarity = 0.75;
     }
 
-    // Reject below ~90 Hz to avoid D2 (~73 Hz) / rumble false 레; allow D3+ (~147 Hz)
-    const MIN_RELIABLE_FREQ_HZ = 90;
-    if (frequency && frequency < MIN_RELIABLE_FREQ_HZ) {
-      // Below D3, likely rumble/handling noise
+    // Practice rejects below ~90 Hz so rumble is not reported as 레.
+    // Calibration sets skipLowFrequencyGate and a lower floor (80 Hz).
+    if (!this.skipLowFrequencyGate && frequency && frequency < this.minReliableHz) {
       return { frequency: null, clarity: 0, timestamp: now };
     }
     
     // For frequencies 90-150 Hz (D3 range), require harmonic structure
-    if (frequency && frequency < 150) {
+    if (!this.skipLowFrequencyGate && frequency && frequency < 150) {
       const spectralClarity = this.calculateSpectralClarity(audioBuffer, frequency);
       if (spectralClarity < 0.25) {
         // Lacks harmonic structure, likely noise
@@ -85,9 +98,9 @@ export class PitchDetector {
   private detectPitchAutocorrelation(buffer: Float32Array): number | null {
     const sampleRate = this.config.sampleRate;
     const bufferSize = buffer.length;
-    // Reject below ~90 Hz to avoid D2 (~73 Hz) / rumble false 레; allow D3+ (~147 Hz)
-    const MIN_RELIABLE_FREQ_HZ = 90;
-    const effectiveMinFreq = Math.max(this.minFrequency, MIN_RELIABLE_FREQ_HZ);
+    const effectiveMinFreq = this.skipLowFrequencyGate
+      ? this.minFrequency
+      : Math.max(this.minFrequency, this.minReliableHz);
     const minLag = Math.floor(sampleRate / this.maxFrequency);
     const maxLag = Math.floor(sampleRate / effectiveMinFreq);
 

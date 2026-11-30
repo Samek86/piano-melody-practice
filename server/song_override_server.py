@@ -178,6 +178,23 @@ def is_finite_number(value: object) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
 
 
+# F3–C6, the Kawai 32-key mini piano. Omitted bounds on older files use these.
+DEFAULT_LOW_MIDI = 53
+DEFAULT_HIGH_MIDI = 84
+
+
+def midi_bound(value: object, default: int) -> int | None:
+    """A MIDI note, or the default when the field is missing. None if present but invalid."""
+    if value is None:
+        return default
+    if not is_finite_number(value) or float(value) != int(value):
+        return None
+    midi = int(value)
+    if midi < 0 or midi > 127:
+        return None
+    return midi
+
+
 def empty_profile_document() -> dict:
     return {
         'profiles': [],
@@ -202,6 +219,10 @@ def is_profile(value: object) -> bool:
         return False
     updated = value.get('updatedAt')
     if updated is not None and not isinstance(updated, str):
+        return False
+    low = midi_bound(value.get('lowMidi'), DEFAULT_LOW_MIDI)
+    high = midi_bound(value.get('highMidi'), DEFAULT_HIGH_MIDI)
+    if low is None or high is None or low > high:
         return False
     for key, hz in notes.items():
         if not isinstance(key, str) or not key.isdigit():
@@ -257,10 +278,14 @@ def canonicalize_profiles(value: dict) -> dict:
             key: json_number(float(raw['notes'][key]))
             for key in sorted(raw['notes'], key=lambda item: int(item))
         }
+        low = midi_bound(raw.get('lowMidi'), DEFAULT_LOW_MIDI)
+        high = midi_bound(raw.get('highMidi'), DEFAULT_HIGH_MIDI)
         profiles.append({
             'id': raw['id'],
             'name': raw['name'].strip(),
             'updatedAt': raw.get('updatedAt'),
+            'lowMidi': low,
+            'highMidi': high,
             'notes': notes,
         })
     active = value.get('activeId') or None

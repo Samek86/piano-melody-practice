@@ -58,8 +58,18 @@ export class AudioCapture {
     return buffer;
   }
 
-  /** Peak magnitude in dB and dominant frequency via FFT (robust fallback). */
-  getSpectrumPeak(): { peakDb: number; frequency: number | null } {
+  /**
+   * Peak magnitude in dB and dominant frequency via FFT (robust fallback).
+   * Defaults match practice: 90–2000 Hz, drop a weak low peak, fold harmonics.
+   * Calibration passes a wider band and skips the fold so an off-pitch toy
+   * piano is stored as heard.
+   */
+  getSpectrumPeak(options?: {
+    minHz?: number;
+    maxHz?: number;
+    foldHarmonics?: boolean;
+    requireLowProminence?: boolean;
+  }): { peakDb: number; frequency: number | null } {
     if (!this.analyser || !this.freqBuffer || !this.audioContext) {
       return { peakDb: -Infinity, frequency: null };
     }
@@ -68,10 +78,12 @@ export class AudioCapture {
 
     const sampleRate = this.audioContext.sampleRate;
     const binHz = sampleRate / this.analyser.fftSize;
-    // Reject below 90 Hz to avoid D2 (~73 Hz) / rumble false 레; allow D3+ (~147 Hz)
-    const MIN_RELIABLE_FREQ_HZ = 90;
-    const minBin = Math.max(1, Math.floor(MIN_RELIABLE_FREQ_HZ / binHz));
-    const maxBin = Math.min(this.freqBuffer.length - 1, Math.floor(2000 / binHz));
+    const minHz = options?.minHz ?? 90;
+    const maxHz = options?.maxHz ?? 2000;
+    const foldHarmonics = options?.foldHarmonics ?? true;
+    const requireLowProminence = options?.requireLowProminence ?? true;
+    const minBin = Math.max(1, Math.floor(minHz / binHz));
+    const maxBin = Math.min(this.freqBuffer.length - 1, Math.floor(maxHz / binHz));
 
     let bestBin = -1;
     let bestDb = -Infinity;
@@ -91,7 +103,7 @@ export class AudioCapture {
     
     // For frequencies 90-150 Hz, require clear spectral peak to avoid rumble
     // (Real piano notes have clear peaks; rumble has broad low-frequency energy)
-    if (frequency < 150) {
+    if (requireLowProminence && frequency < 150) {
       const peakProminence = this.calculatePeakProminence(bestBin, bestDb);
       if (peakProminence < 6) {
         // Not a clear enough peak, likely noise
@@ -99,9 +111,11 @@ export class AudioCapture {
       }
     }
     
-    // Estimate the fundamental instead of just returning the loudest bin
-    // Phone mics often pick up 2nd/3rd harmonic louder than the fundamental
-    frequency = this.estimateFundamental(frequency, bestDb, binHz);
+    // Practice folds a loud partial down to a likely fundamental.
+    // Calibration keeps the peak it heard, even when that is another octave.
+    if (foldHarmonics) {
+      frequency = this.estimateFundamental(frequency, bestDb, binHz);
+    }
     
     return { peakDb: bestDb, frequency };
   }

@@ -771,6 +771,17 @@ h2 {
   font-weight: 600;
 }
 
+.calibration-notice {
+  background: #eff6ff;
+  color: #1e3a8a;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  padding: 8px 10px;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  margin: 0 0 8px;
+}
+
 .calibration-warning,
 .calibration-row-warning {
   background: #fef3c7;
