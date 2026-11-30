@@ -156,6 +156,14 @@ test('merge keeps the newer profile and does not let an empty older server wipe 
   assert.equal(kept.profiles.length, 1);
   assert.equal(kept.profiles[0].notes['62'], 440);
 
+  const newerEmpty = {
+    ...emptyProfileDocument(),
+    updatedAt: '2026-12-01T00:00:00.000Z'
+  };
+  const stillLocal = mergeProfileDocuments(local, newerEmpty);
+  assert.equal(stillLocal.profiles.length, 1);
+  assert.equal(stillLocal.profiles[0].notes['62'], 440);
+
   const newerServer = {
     ...local,
     updatedAt: '2026-11-30T03:00:00.000Z',

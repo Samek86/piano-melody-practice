@@ -62,29 +62,59 @@ test('sync writes the newer server profile and keeps local when the server is un
     ]
   };
   const synced = await syncPianoProfiles(async () => Response.json(server));
-  assert.equal(synced.profiles[0].notes['60'], 262.4);
+  assert.equal(synced.document.profiles[0].notes['60'], 262.4);
+  assert.equal(synced.uploaded, false);
   assert.equal(loadProfiles().profiles[0].notes['60'], 262.4);
 
   saveProfiles(local);
   const offline = await syncPianoProfiles(async () => {
     throw new Error('offline');
   });
-  assert.equal(offline.profiles[0].notes['60'], 261.2);
+  assert.equal(offline.document.profiles[0].notes['60'], 261.2);
+  assert.equal(offline.uploaded, false);
   assert.equal(loadProfiles().profiles[0].notes['60'], 261.2);
 });
 
-test('PUT sends the admin token and GET reads the public document', async () => {
+test('an empty server document does not wipe local profiles and they are uploaded', async () => {
+  const local = localHome();
+  saveProfiles(local);
+  let putBody = '';
+  let putToken: string | null = 'unset';
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    if ((init?.method ?? 'GET') === 'GET') {
+      return Response.json({
+        profiles: [],
+        activeId: null,
+        referenceA4Hz: 445,
+        calibratedToleranceCents: 30,
+        updatedAt: '2099-01-01T00:00:00.000Z'
+      });
+    }
+    putToken = new Headers(init?.headers).get('X-Piano-Admin-Token');
+    putBody = String(init?.body ?? '');
+    return Response.json({ ok: true });
+  };
+  const result = await syncPianoProfiles(fetchImpl);
+  assert.equal(result.uploaded, true);
+  assert.equal(result.error, null);
+  assert.equal(result.document.profiles[0].notes['60'], 261.2);
+  assert.equal(loadProfiles().profiles[0].notes['60'], 261.2);
+  assert.equal(putToken, null);
+  assert.match(putBody, /집 피아노/);
+});
+
+test('PUT does not send an admin token and GET reads the public document', async () => {
   const doc = localHome();
-  let auth = '';
+  let auth: string | null = 'unset';
   let method = '';
   const fetchImpl: typeof fetch = async (_input, init) => {
     method = init?.method ?? 'GET';
-    auth = new Headers(init?.headers).get('X-Piano-Admin-Token') ?? '';
+    auth = new Headers(init?.headers).get('X-Piano-Admin-Token');
     return Response.json({ ok: true });
   };
-  await putServerProfiles(doc, 'secret-token', fetchImpl);
+  await putServerProfiles(doc, fetchImpl);
   assert.equal(method, 'PUT');
-  assert.equal(auth, 'secret-token');
+  assert.equal(auth, null);
 
   const fetched = await fetchServerProfiles(async () => Response.json(doc));
   assert.equal(fetched?.profiles[0].notes['60'], 261.2);

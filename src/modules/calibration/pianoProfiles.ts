@@ -396,15 +396,14 @@ export function importProfileJson(
 
 /**
  * Per-id, the newer `updatedAt` wins.
- * An empty server file does not wipe local profiles unless that empty file is newer
- * (the user deleted them on another device). Settings follow the newer document.
+ * An empty server file never replaces local profiles. Settings follow the newer document.
  */
 export function mergeProfileDocuments(
   local: PianoProfileDocument,
   server: PianoProfileDocument | null
 ): PianoProfileDocument {
   if (server == null) return local;
-  if (server.profiles.length === 0 && local.profiles.length > 0 && !(server.updatedAt > local.updatedAt)) {
+  if (server.profiles.length === 0 && local.profiles.length > 0) {
     return local;
   }
   const byId = new Map<string, PianoProfile>();
