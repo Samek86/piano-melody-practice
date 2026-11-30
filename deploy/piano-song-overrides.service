@@ -1,5 +1,5 @@
 [Unit]
-Description=Piano song override store
+Description=Piano song overrides and calibration profiles
 After=network.target
 
 [Service]

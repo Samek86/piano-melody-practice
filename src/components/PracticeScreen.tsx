@@ -5,8 +5,11 @@ import { AudioCapture } from '../modules/audio/AudioCapture';
 import { takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
 import { PitchDetector } from '../modules/audio/PitchDetector';
 import { NoteMatcher, isWithinCentsTolerance } from '../modules/game/NoteMatcher';
+import { measuredHzByMidi } from '../modules/calibration/pianoProfiles';
+import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { SoftKeyboard } from './SoftKeyboard';
-import { midiToNoteName, frequencyToMidi, isRest, firstPlayableNoteIndex, resolveMicFrequency, YIN_HOLDOVER_MS } from '../utils';
+import { PitchMonitor } from './PitchMonitor';
+import { midiToNoteName, isRest, firstPlayableNoteIndex, resolveMicFrequency, YIN_HOLDOVER_MS } from '../utils';
 
 export const PracticeScreen: React.FC = () => {
   const {
@@ -24,6 +27,18 @@ export const PracticeScreen: React.FC = () => {
     appState,
     setAppState
   } = useAppStore();
+  const profileDoc = usePianoProfileDocument();
+  const measured = React.useMemo(() => measuredHzByMidi(profileDoc), [profileDoc]);
+  const measuredRef = React.useRef(measured);
+  const tuningRef = React.useRef({
+    a4: profileDoc.referenceA4Hz,
+    tolerance: profileDoc.calibratedToleranceCents
+  });
+  measuredRef.current = measured;
+  tuningRef.current = {
+    a4: profileDoc.referenceA4Hz,
+    tolerance: profileDoc.calibratedToleranceCents
+  };
 
   const scoreContainerRef = React.useRef<HTMLDivElement>(null);
   const scoreRendererRef = React.useRef<ScoreRenderer | null>(null);
@@ -196,7 +211,10 @@ export const PracticeScreen: React.FC = () => {
       sharpToleranceCents: settings.sharpToleranceCents,
       sustainWindowMs: settings.sustainWindowMs,
       debounceMs: 70,
-      a4Hz: settings.a4Hz
+      a4Hz: settings.a4Hz,
+      getA4Hz: () => tuningRef.current.a4,
+      measuredHzForMidi: (midi) => measuredRef.current.get(midi),
+      calibratedToleranceCents: () => tuningRef.current.tolerance
     });
     const firstPlayable = firstPlayableNoteIndex(currentSong.notes, 0);
     const firstPitch = firstPlayable >= 0 ? currentSong.notes[firstPlayable].pitch : undefined;
@@ -331,28 +349,32 @@ export const PracticeScreen: React.FC = () => {
         if (matchResult.matched) {
           scoreRendererRef.current?.highlightNote(noteIdx, 'green');
           onNoteMatched();
-        } else if (
-          frequency &&
-          matchResult.centsOff != null &&
-          !isWithinCentsTolerance(
-            matchResult.centsOff,
-            settings.flatToleranceCents,
-            settings.sharpToleranceCents
-          )
-        ) {
-          const wrongIdx = noteIdx;
-          scoreRendererRef.current?.highlightNote(wrongIdx, 'red');
-          // Clear any previous timeout
-          if (wrongNoteTimeoutRef.current !== null) {
-            window.clearTimeout(wrongNoteTimeoutRef.current);
-          }
-          // Only restore blue if this note is still current (user hasn't advanced)
-          wrongNoteTimeoutRef.current = window.setTimeout(() => {
-            wrongNoteTimeoutRef.current = null;
-            if (currentNoteIndexRef.current === wrongIdx) {
-              scoreRendererRef.current?.highlightNote(wrongIdx, 'blue');
+        } else if (frequency && matchResult.centsOff != null) {
+          const targetMidi = currentSong?.notes[noteIdx]?.pitch;
+          const calibrated = targetMidi != null && measuredRef.current.has(targetMidi);
+          const tolerance = tuningRef.current.tolerance;
+          const outside = calibrated
+            ? !isWithinCentsTolerance(matchResult.centsOff, tolerance, tolerance)
+            : !isWithinCentsTolerance(
+                matchResult.centsOff,
+                settings.flatToleranceCents,
+                settings.sharpToleranceCents
+              );
+          if (outside) {
+            const wrongIdx = noteIdx;
+            scoreRendererRef.current?.highlightNote(wrongIdx, 'red');
+            // Clear any previous timeout
+            if (wrongNoteTimeoutRef.current !== null) {
+              window.clearTimeout(wrongNoteTimeoutRef.current);
             }
-          }, 300);
+            // Only restore blue if this note is still current (user hasn't advanced)
+            wrongNoteTimeoutRef.current = window.setTimeout(() => {
+              wrongNoteTimeoutRef.current = null;
+              if (currentNoteIndexRef.current === wrongIdx) {
+                scoreRendererRef.current?.highlightNote(wrongIdx, 'blue');
+              }
+            }, 300);
+          }
         }
       } catch (err) {
         console.error('[PracticeScreen] audio loop error:', err);
@@ -555,18 +577,17 @@ export const PracticeScreen: React.FC = () => {
           <div className="progress-fill" style={{ width: `${progress}%` }} />
         </div>
 
+        {!settings.testMode && (
+          <PitchMonitor
+            compact
+            frequency={detectedPitch}
+            referenceA4Hz={profileDoc.referenceA4Hz}
+            measuredByMidi={measured}
+          />
+        )}
         <div className="pitch-indicator">
-          {detectedPitch && Number.isFinite(detectedPitch) && detectedPitch > 0 && Number.isFinite(frequencyToMidi(detectedPitch, settings.a4Hz)) ? (
-            <>
-              🎵 감지: {midiToNoteName(frequencyToMidi(detectedPitch, settings.a4Hz))}
-              {currentNote && ` (목표: ${targetLabel})`}
-            </>
-          ) : (
-            <>
-              {currentNote && `목표: ${targetLabel}`}
-              {currentNote?.finger && !isRest(currentNote) && ` | 손가락: ${currentNote.finger}번`}
-            </>
-          )}
+          {currentNote && `목표: ${targetLabel}`}
+          {currentNote?.finger && !isRest(currentNote) && ` | 손가락: ${currentNote.finger}번`}
         </div>
         {!settings.testMode && (
           <div style={{ marginTop: 4 }}>

@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Localhost store for admin song overrides.
+"""Localhost store for admin song overrides and piano calibration profiles.
 
 Files live under PIANO_APP_ROOT (default /home/ubuntu/apps/piano), outside dist/:
   song-overrides/{id}.json
   song-backups/YYYYMMDD-HHMMSS/{id}.json   (server local time, previous file only)
+  piano-profiles/profiles.json
+  piano-profile-backups/YYYYMMDD-HHMMSS/profiles.json
 
 Writes require header X-Piano-Admin-Token matching PIANO_ADMIN_TOKEN_FILE
 (default $PIANO_APP_ROOT/.secrets/admin-token). The token is never logged.
+Profile requests never read or write song-overrides, song-backups, or .secrets.
 This process does not commit or push to GitHub.
 """
 
@@ -14,6 +17,7 @@ from __future__ import annotations
 
 import hmac
 import json
+import math
 import os
 import shutil
 from datetime import datetime
@@ -21,6 +25,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import unquote, urlparse
 
 PREFIX = '/api/song-overrides'
+PROFILE_PREFIX = '/api/piano-profiles'
+PROFILES_NAME = 'profiles.json'
 MAX_BODY = 1_000_000
 ID_OK = set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_')
 
@@ -39,6 +45,18 @@ def overrides_dir(root: str | None = None) -> str:
 
 def backups_dir(root: str | None = None) -> str:
     return os.path.join(root or app_root(), 'song-backups')
+
+
+def profiles_dir(root: str | None = None) -> str:
+    return os.path.join(root or app_root(), 'piano-profiles')
+
+
+def profile_backups_dir(root: str | None = None) -> str:
+    return os.path.join(root or app_root(), 'piano-profile-backups')
+
+
+def profiles_path(root: str) -> str:
+    return os.path.join(profiles_dir(root), PROFILES_NAME)
 
 
 def backup_stamp(now: datetime) -> str:
@@ -156,6 +174,149 @@ def delete_song(root: str, song_id: str, now: datetime | None = None) -> str | N
     return backed_up
 
 
+def is_finite_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def empty_profile_document() -> dict:
+    return {
+        'profiles': [],
+        'activeId': None,
+        'referenceA4Hz': 445,
+        'calibratedToleranceCents': 30,
+        'updatedAt': None,
+    }
+
+
+def is_profile(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    profile_id = value.get('id')
+    name = value.get('name')
+    notes = value.get('notes')
+    if not isinstance(profile_id, str) or not valid_song_id(profile_id):
+        return False
+    if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80:
+        return False
+    if not isinstance(notes, dict) or len(notes) > 128:
+        return False
+    updated = value.get('updatedAt')
+    if updated is not None and not isinstance(updated, str):
+        return False
+    for key, hz in notes.items():
+        if not isinstance(key, str) or not key.isdigit():
+            return False
+        midi = int(key)
+        if midi < 0 or midi > 127 or str(midi) != key:
+            return False
+        # Any positive frequency is stored, even when it belongs to another note.
+        if not is_finite_number(hz) or not (1 <= float(hz) <= 20000):
+            return False
+    return True
+
+
+def is_profile_document(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    profiles = value.get('profiles')
+    if not isinstance(profiles, list) or len(profiles) > 50:
+        return False
+    ids: list[str] = []
+    for profile in profiles:
+        if not is_profile(profile):
+            return False
+        ids.append(profile['id'])
+    if len(set(ids)) != len(ids):
+        return False
+    active = value.get('activeId', None)
+    if active is not None and (not isinstance(active, str) or active not in ids):
+        return False
+    reference = value.get('referenceA4Hz', 445)
+    if not is_finite_number(reference) or not (400 <= float(reference) <= 500):
+        return False
+    tolerance = value.get('calibratedToleranceCents', 30)
+    if not is_finite_number(tolerance) or not (20 <= float(tolerance) <= 50):
+        return False
+    updated = value.get('updatedAt', None)
+    if updated is not None and not isinstance(updated, str):
+        return False
+    return True
+
+
+def json_number(value: float) -> int | float:
+    number = float(value)
+    if number.is_integer():
+        return int(number)
+    return number
+
+
+def canonicalize_profiles(value: dict) -> dict:
+    profiles = []
+    for raw in value['profiles']:
+        notes = {
+            key: json_number(float(raw['notes'][key]))
+            for key in sorted(raw['notes'], key=lambda item: int(item))
+        }
+        profiles.append({
+            'id': raw['id'],
+            'name': raw['name'].strip(),
+            'updatedAt': raw.get('updatedAt'),
+            'notes': notes,
+        })
+    active = value.get('activeId') or None
+    return {
+        'activeId': active,
+        'referenceA4Hz': json_number(float(value.get('referenceA4Hz', 445))),
+        'calibratedToleranceCents': json_number(float(value.get('calibratedToleranceCents', 30))),
+        'updatedAt': value.get('updatedAt'),
+        'profiles': profiles,
+    }
+
+
+def read_profile_document(root: str) -> dict:
+    path = profiles_path(root)
+    if not os.path.isfile(path):
+        return empty_profile_document()
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        return empty_profile_document()
+    if not is_profile_document(payload):
+        return empty_profile_document()
+    return payload
+
+
+def backup_profiles(root: str, now: datetime) -> str | None:
+    source = profiles_path(root)
+    if not os.path.isfile(source):
+        return None
+    folder = os.path.join(profile_backups_dir(root), backup_stamp(now))
+    os.makedirs(folder, exist_ok=True)
+    dest = os.path.join(folder, PROFILES_NAME)
+    if os.path.exists(dest):
+        suffix = 2
+        while os.path.exists(os.path.join(folder, f'profiles-{suffix}.json')):
+            suffix += 1
+        dest = os.path.join(folder, f'profiles-{suffix}.json')
+    shutil.copy2(source, dest)
+    return os.path.basename(folder)
+
+
+def save_profiles(root: str, document: dict, now: datetime | None = None) -> str | None:
+    if not is_profile_document(document):
+        raise ValueError('bad-profiles')
+    path = profiles_path(root)
+    backed_up = backup_profiles(root, now or datetime.now())
+    atomic_write(path, canonicalize_profiles(document))
+    return backed_up
+
+
+def is_profiles_path(raw_path: str) -> bool:
+    path = urlparse(raw_path).path.rstrip('/') or '/'
+    return path == PROFILE_PREFIX
+
+
 def split_song_path(raw_path: str) -> tuple[bool, str | None]:
     path = urlparse(raw_path).path.rstrip('/') or '/'
     if path == PREFIX:
@@ -224,13 +385,41 @@ class SongOverrideHandler(BaseHTTPRequestHandler):
         return payload
 
     def do_GET(self) -> None:  # noqa: N802
+        if is_profiles_path(self.path):
+            try:
+                self._send(200, read_profile_document(self.root))
+            except OSError:
+                self._send(500, {'error': 'read-failed'})
+            return
         known, song_id = split_song_path(self.path)
         if not known or song_id is not None:
             self._send(404, {'error': 'not-found'})
             return
         self._send(200, {'songs': read_songs(self.root)})
 
+    def _put_profiles(self) -> None:
+        if not self._require_auth():
+            return
+        payload = self._read_json()
+        if payload is None:
+            return
+        if not is_profile_document(payload):
+            self._send(400, {'error': 'bad-profiles'})
+            return
+        try:
+            backed_up = save_profiles(self.root, payload)
+        except ValueError:
+            self._send(400, {'error': 'bad-profiles'})
+            return
+        except OSError:
+            self._send(500, {'error': 'write-failed'})
+            return
+        self._send(200, {'ok': True, 'backedUp': backed_up is not None, 'backupFolder': backed_up})
+
     def do_PUT(self) -> None:  # noqa: N802
+        if is_profiles_path(self.path):
+            self._put_profiles()
+            return
         known, song_id = split_song_path(self.path)
         if not known or not song_id:
             self._send(404, {'error': 'not-found'})
@@ -283,6 +472,8 @@ def main() -> None:
     root = app_root()
     os.makedirs(overrides_dir(root), exist_ok=True)
     os.makedirs(backups_dir(root), exist_ok=True)
+    os.makedirs(profiles_dir(root), exist_ok=True)
+    os.makedirs(profile_backups_dir(root), exist_ok=True)
     server = make_server(host, port, root, token_file())
     server.serve_forever()
 
