@@ -95,7 +95,7 @@ class ProfileStoreTests(unittest.TestCase):
             self.assertEqual(read_songs(root)['school-bell']['titleKo'], '그대로')
             self.assertFalse(os.path.isdir(os.path.join(root, 'song-backups')))
 
-    def test_http_profile_write_requires_the_token_and_a_second_put_backs_up(self):
+    def test_http_profile_write_is_public_and_a_second_put_backs_up(self):
         with tempfile.TemporaryDirectory() as root:
             token_path = os.path.join(root, 'admin-token')
             with open(token_path, 'w', encoding='utf-8') as handle:
@@ -110,9 +110,10 @@ class ProfileStoreTests(unittest.TestCase):
                 self.assertEqual(public.status, 200)
                 self.assertEqual(json.loads(public.body)['profiles'], [])
 
-                denied = self._request(base, 'PUT', profiles('집 피아노', 440.0), None)
-                self.assertEqual(denied.status, 401)
-                self.assertNotIn(b'test-token', denied.body)
+                open_write = self._request(base, 'PUT', profiles('집 피아노', 440.0), None)
+                self.assertEqual(open_write.status, 200)
+                self.assertEqual(json.loads(open_write.body)['backedUp'], False)
+                self.assertNotIn(b'test-token', open_write.body)
 
                 rejected = self._request(
                     base,
@@ -124,8 +125,8 @@ class ProfileStoreTests(unittest.TestCase):
 
                 first = self._request(base, 'PUT', profiles('집 피아노', 440.0), 'test-token')
                 self.assertEqual(first.status, 200)
-                self.assertEqual(json.loads(first.body)['backedUp'], False)
-                second = self._request(base, 'PUT', profiles('집 피아노', 880.0), 'test-token')
+                self.assertEqual(json.loads(first.body)['backedUp'], True)
+                second = self._request(base, 'PUT', profiles('집 피아노', 880.0), None)
                 payload = json.loads(second.body)
                 self.assertEqual(second.status, 200)
                 self.assertEqual(payload['backedUp'], True)
@@ -143,7 +144,7 @@ class ProfileStoreTests(unittest.TestCase):
                 server.shutdown()
                 server.server_close()
 
-    def test_missing_token_file_refuses_profile_writes(self):
+    def test_profile_write_succeeds_when_the_admin_token_file_is_missing(self):
         with tempfile.TemporaryDirectory() as root:
             token_path = os.path.join(root, 'missing-token')
             server = make_server('127.0.0.1', 0, root, token_path)
@@ -155,9 +156,24 @@ class ProfileStoreTests(unittest.TestCase):
                     f'http://127.0.0.1:{port}/api/piano-profiles',
                     'PUT',
                     profiles('집 피아노', 440.0),
-                    'anything',
+                    None,
                 )
-                self.assertEqual(result.status, 503)
+                self.assertEqual(result.status, 200)
+                songs = self._request(
+                    f'http://127.0.0.1:{port}/api/song-overrides/school-bell',
+                    'PUT',
+                    {
+                        'id': 'school-bell',
+                        'title': 'School Bell',
+                        'titleKo': '학교',
+                        'key': 'C',
+                        'tempo': 100,
+                        'timeSignature': [4, 4],
+                        'notes': [],
+                    },
+                    None,
+                )
+                self.assertEqual(songs.status, 503)
             finally:
                 server.shutdown()
                 server.server_close()

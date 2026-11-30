@@ -38,20 +38,15 @@ import {
   setReferenceA4,
   type PianoProfileDocument
 } from '../modules/calibration/pianoProfiles';
-import { ProfileServerError, putServerProfiles, syncPianoProfiles } from '../modules/calibration/pianoProfileSync';
+import { putServerProfiles, syncPianoProfiles } from '../modules/calibration/pianoProfileSync';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
-import { clearAdminToken, ensureAdminToken, readAdminToken } from '../modules/editor/songServerSync';
 import { useSongCatalog } from '../modules/editor/songOverrides';
 import { midiToFrequency, resolveMicFrequency, YIN_HOLDOVER_MS } from '../utils';
 import { midiLabel, PitchMonitor } from './PitchMonitor';
 
-function profileErrorMessage(error: unknown): string {
-  if (error instanceof ProfileServerError && error.status === 503) {
-    return '서버에 관리자 토큰 파일이 아직 없습니다.';
-  }
-  if (error instanceof ProfileServerError && error.status === 401) {
-    return '관리자 토큰이 맞지 않습니다.';
-  }
+const SERVER_SAVE_DEBOUNCE_MS = 1000;
+
+function profileErrorMessage(): string {
   return '서버에 저장하지 못했습니다. 연결을 확인한 뒤 다시 저장해 주세요.';
 }
 
@@ -100,41 +95,39 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
   }, [doc.referenceA4Hz]);
 
   React.useEffect(() => {
-    void syncPianoProfiles();
+    let cancelled = false;
+    void syncPianoProfiles().then((result) => {
+      if (cancelled) return;
+      if (result.error) setSyncText(profileErrorMessage());
+      else if (result.uploaded) setSyncText('서버에 저장됨');
+    });
     return () => {
+      cancelled = true;
       if (remoteTimer.current != null) window.clearTimeout(remoteTimer.current);
     };
   }, []);
 
-  const pushRemote = React.useCallback(async (promptForToken: boolean) => {
-    let token = readAdminToken();
-    if (!token && promptForToken) {
-      token = ensureAdminToken((message) => window.prompt(message)) ?? '';
-    }
-    if (!token) {
-      setSyncText('이 기기에만 저장됨');
-      return;
+  const pushRemote = React.useCallback(async () => {
+    if (remoteTimer.current != null) {
+      window.clearTimeout(remoteTimer.current);
+      remoteTimer.current = null;
     }
     try {
-      await putServerProfiles(loadProfiles(), token);
+      await putServerProfiles(loadProfiles());
       setSyncText('서버에 저장됨');
-    } catch (error) {
-      if (error instanceof ProfileServerError && error.status === 401) clearAdminToken();
-      setSyncText(profileErrorMessage(error));
+    } catch {
+      setSyncText(profileErrorMessage());
     }
   }, []);
 
   const commit = React.useCallback(
-    (next: PianoProfileDocument, remote: 'now' | 'soon' = 'now') => {
+    (next: PianoProfileDocument) => {
       saveProfiles(next);
-      if (remote === 'soon') {
-        if (remoteTimer.current != null) window.clearTimeout(remoteTimer.current);
-        remoteTimer.current = window.setTimeout(() => {
-          void pushRemote(false);
-        }, 400);
-        return;
-      }
-      void pushRemote(false);
+      if (remoteTimer.current != null) window.clearTimeout(remoteTimer.current);
+      remoteTimer.current = window.setTimeout(() => {
+        remoteTimer.current = null;
+        void pushRemote();
+      }, SERVER_SAVE_DEBOUNCE_MS);
     },
     [pushRemote]
   );
@@ -439,7 +432,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
               step={1}
               value={doc.calibratedToleranceCents}
               onChange={(event) => {
-                commit(setCalibratedTolerance(loadProfiles(), Number(event.target.value)), 'soon');
+                commit(setCalibratedTolerance(loadProfiles(), Number(event.target.value)));
               }}
             />
           </label>
@@ -473,7 +466,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
               if (file) void onImport(file);
             }}
           />
-          <button type="button" className="btn btn-secondary" onClick={() => void pushRemote(true)}>
+          <button type="button" className="btn btn-secondary" onClick={() => void pushRemote()}>
             서버에 저장
           </button>
           <span className="calibration-sync">{syncText}</span>

@@ -7,8 +7,10 @@ Files live under PIANO_APP_ROOT (default /home/ubuntu/apps/piano), outside dist/
   piano-profiles/profiles.json
   piano-profile-backups/YYYYMMDD-HHMMSS/profiles.json
 
-Writes require header X-Piano-Admin-Token matching PIANO_ADMIN_TOKEN_FILE
-(default $PIANO_APP_ROOT/.secrets/admin-token). The token is never logged.
+Song-override writes require header X-Piano-Admin-Token matching
+PIANO_ADMIN_TOKEN_FILE (default $PIANO_APP_ROOT/.secrets/admin-token).
+PUT /api/piano-profiles is public: the header is optional and is not checked.
+The token is never logged.
 Profile requests never read or write song-overrides, song-backups, or .secrets.
 This process does not commit or push to GitHub.
 """
@@ -423,8 +425,7 @@ class SongOverrideHandler(BaseHTTPRequestHandler):
         self._send(200, {'songs': read_songs(self.root)})
 
     def _put_profiles(self) -> None:
-        if not self._require_auth():
-            return
+        # Public write. Song overrides still go through _require_auth.
         payload = self._read_json()
         if payload is None:
             return
