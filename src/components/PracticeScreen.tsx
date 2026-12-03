@@ -8,14 +8,12 @@ import { NoteMatcher, isWithinCentsTolerance } from '../modules/game/NoteMatcher
 import { measuredHzByMidi } from '../modules/calibration/pianoProfiles';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { SoftKeyboard } from './SoftKeyboard';
-import { PitchMonitor } from './PitchMonitor';
 import { midiToNoteName, isRest, firstPlayableNoteIndex } from '../utils';
 
 export const PracticeScreen: React.FC = () => {
   const {
     currentSong,
     currentNoteIndex,
-    detectedPitch,
     settings,
     pausePractice,
     resumePractice,
@@ -54,7 +52,6 @@ export const PracticeScreen: React.FC = () => {
   const [needsMicUnlock, setNeedsMicUnlock] = React.useState(false);
   const [isScoreReady, setIsScoreReady] = React.useState(false);
   const [micLevel, setMicLevel] = React.useState(0);
-  const [micDebug, setMicDebug] = React.useState('mic…');
   const lastPitchPublishRef = React.useRef(0);
   const lastPublishedFreqRef = React.useRef<number | null>(null);
   const currentNoteIndexRef = React.useRef(currentNoteIndex);
@@ -302,9 +299,6 @@ export const PracticeScreen: React.FC = () => {
         if (now - lastMicUiRef.current > 80) {
           lastMicUiRef.current = now;
           setMicLevel(frame.levelPct);
-          setMicDebug(
-            `${audioCaptureRef.current.state} pk=${frame.peak.toFixed(3)} db=${frame.peakDb.toFixed(0)} ${frame.source}${frequency ? ` ${frequency.toFixed(0)}Hz` : ''}`
-          );
         }
         if (frequency !== lastPublishedFreqRef.current || now - lastPitchPublishRef.current > 100) {
           lastPitchPublishRef.current = now;
@@ -312,7 +306,6 @@ export const PracticeScreen: React.FC = () => {
           onPitchDetected(frequency, frame.clarity);
         }
 
-        // Same `frequency` is shown on the pitch monitor and passed to judging.
         const matchResult = noteMatcherRef.current.checkMatch(frequency, frame.peak);
         const noteIdx = currentNoteIndexRef.current;
 
@@ -547,24 +540,16 @@ export const PracticeScreen: React.FC = () => {
           <div className="progress-fill" style={{ width: `${progress}%` }} />
         </div>
 
-        {!settings.testMode && (
-          <PitchMonitor
-            compact
-            frequency={detectedPitch}
-            referenceA4Hz={profileDoc.referenceA4Hz}
-            measuredByMidi={measured}
-          />
-        )}
         <div className="pitch-indicator">
           {currentNote && `목표: ${targetLabel}`}
           {currentNote?.finger && !isRest(currentNote) && ` | 손가락: ${currentNote.finger}번`}
         </div>
         {!settings.testMode && (
-          <div style={{ marginTop: 4 }}>
-            <div style={{ height: 8, background: '#e2e8f0', borderRadius: 4, overflow: 'hidden' }}>
-              <div style={{ width: `${micLevel}%`, height: '100%', background: micLevel > 8 ? '#48bb78' : '#a0aec0' }} />
-            </div>
-            <div style={{ fontSize: 10, color: '#718096', marginTop: 2 }}>{micDebug}</div>
+          <div className="mic-level" aria-hidden="true">
+            <div
+              className="mic-level-fill"
+              style={{ width: `${micLevel}%`, background: micLevel > 8 ? '#48bb78' : '#a0aec0' }}
+            />
           </div>
         )}
 

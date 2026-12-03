@@ -46,4 +46,7 @@ test('both screens read the mic only through the shared frame reader', () => {
   assert.doesNotMatch(calibration, /getSpectrumPeak\(/);
   assert.doesNotMatch(calibration, /foldHarmonics:\s*false/);
   assert.doesNotMatch(calibration, /skipLowFrequencyGate:\s*true/);
+  assert.doesNotMatch(practice, /<PitchMonitor/);
+  assert.match(calibration, /<PitchMonitor/);
+  assert.doesNotMatch(practice, /micDebug/);
 });
