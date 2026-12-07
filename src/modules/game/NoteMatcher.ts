@@ -1,6 +1,11 @@
 import type { MatchResult } from '../../types';
 import { frequencyToMidi, midiToFrequency } from '../../utils.ts';
 import { clampCalibratedTolerance } from '../calibration/pitchCalibration.ts';
+import {
+  judgeFingerprint,
+  type FingerprintKey,
+  type SpectralPeak
+} from '../calibration/fingerprint.ts';
 
 /**
  * Mic acceptance for every expected note, flat and sharp.
@@ -68,8 +73,10 @@ export interface NoteMatchingConfig {
    * A value near some other note's standard pitch is still this note's target.
    */
   measuredHzForMidi?: (midi: number) => number | undefined;
-  /** ± cents around the measured frequency. Clamped to 20–50, default 30. */
+  /** ± cents around the measured frequency, or around each stored partial. Clamped to 20–50, default 30. */
   calibratedToleranceCents?: number | (() => number);
+  /** Peaks stored for a key. Missing or a single Hz-only note uses frequency matching. */
+  peaksForMidi?: (midi: number) => SpectralPeak[] | undefined;
 }
 
 /** True when centsOff is within [-flatTolerance, +sharpTolerance]. */
@@ -184,6 +191,7 @@ export class NoteMatcher {
   private peakAtMatch: number = 0;
   private minPeakSinceMatch: number = 0;
   private releaseGateArmedTime: number = 0;
+  private livePeaks: SpectralPeak[] = [];
 
   constructor(config: NoteMatchingConfig) {
     this.config = config;
@@ -202,6 +210,29 @@ export class NoteMatcher {
     return hz;
   }
 
+  private storedPeaks(midi: number): SpectralPeak[] | undefined {
+    const peaks = this.config.peaksForMidi?.(midi);
+    if (!peaks || peaks.length < 2) return undefined;
+    return peaks;
+  }
+
+  private fingerprintKeys(): FingerprintKey[] {
+    const lookup = this.config.peaksForMidi;
+    if (!lookup) return [];
+    const keys: FingerprintKey[] = [];
+    for (let midi = 0; midi <= 127; midi += 1) {
+      const peaks = lookup(midi);
+      if (peaks && peaks.length >= 2) keys.push({ midi, peaks });
+    }
+    return keys;
+  }
+
+  private calibratedTolerance(): number {
+    const raw = this.config.calibratedToleranceCents;
+    const tolerance = typeof raw === 'function' ? raw() : raw;
+    return clampCalibratedTolerance(tolerance);
+  }
+
   private evaluateFrequency(
     detectedFrequency: number,
     midi: number,
@@ -209,11 +240,26 @@ export class NoteMatcher {
     flatToleranceCents: number,
     sharpToleranceCents: number
   ): ExpectedFrequencyMatch {
+    const peaks = this.storedPeaks(midi);
+    if (peaks) {
+      if (this.livePeaks.length === 0) {
+        return { matched: false, centsOff: 200 };
+      }
+      const judgement = judgeFingerprint(
+        this.livePeaks,
+        this.fingerprintKeys(),
+        midi,
+        this.calibratedTolerance()
+      );
+      return {
+        matched: judgement.matched,
+        centsOff: judgement.matched || judgement.explains ? judgement.centsOff : 200
+      };
+    }
     const measured = this.measuredHz(midi);
     if (measured != null) {
-      const raw = this.config.calibratedToleranceCents;
-      const tolerance = typeof raw === 'function' ? raw() : raw;
-      return matchCalibratedFrequency(detectedFrequency, measured, tolerance ?? 30);
+      const tolerance = this.calibratedTolerance();
+      return matchCalibratedFrequency(detectedFrequency, measured, tolerance);
     }
     return matchFrequencyToExpected(
       detectedFrequency,
@@ -292,8 +338,13 @@ export class NoteMatcher {
     }
   }
 
-  checkMatch(detectedFrequency: number | null, peakLevel: number = 0): MatchResult {
+  checkMatch(
+    detectedFrequency: number | null,
+    peakLevel: number = 0,
+    livePeaks: SpectralPeak[] = []
+  ): MatchResult {
     const now = Date.now();
+    this.livePeaks = livePeaks;
 
     if (!this.currentTargetNote) {
       this.matchStartTime = null;
@@ -314,10 +365,10 @@ export class NoteMatcher {
       return this.holdOrResetSustain(now, null, null);
     }
 
-    // Calibrated notes compare with the stored Hz (±N, plus 1/2×, 2×, 3×).
-    // Uncalibrated notes stay on standard pitch ±100¢ (pitch class and the
-    // same harmonic ratios). A stored value that coincides with another note
-    // is still judged as the expected note's measurement.
+    // A key with a stored fingerprint is accepted when its partials fit the live
+    // spectrum better than the other calibrated keys. A key with only a stored
+    // Hz (older profiles) stays on that Hz ±N, including 1/2×, 2×, and 3×.
+    // Uncalibrated notes stay on standard pitch ±100¢.
     const evaluation = this.evaluateFrequency(
       detectedFrequency,
       this.currentTargetNote,

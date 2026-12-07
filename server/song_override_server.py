@@ -235,6 +235,28 @@ def is_profile(value: object) -> bool:
         # Any positive frequency is stored, even when it belongs to another note.
         if not is_finite_number(hz) or not (1 <= float(hz) <= 20000):
             return False
+    fingerprints = value.get('fingerprints', {})
+    if fingerprints is None:
+        fingerprints = {}
+    if not isinstance(fingerprints, dict) or len(fingerprints) > 128:
+        return False
+    for key, peaks in fingerprints.items():
+        if not isinstance(key, str) or not key.isdigit():
+            return False
+        midi = int(key)
+        if midi < 0 or midi > 127 or str(midi) != key:
+            return False
+        if not isinstance(peaks, list) or not (2 <= len(peaks) <= 8):
+            return False
+        for peak in peaks:
+            if not isinstance(peak, dict):
+                return False
+            peak_hz = peak.get('hz')
+            strength = peak.get('strength')
+            if not is_finite_number(peak_hz) or not (1 <= float(peak_hz) <= 20000):
+                return False
+            if not is_finite_number(strength) or not (0 <= float(strength) <= 1):
+                return False
     return True
 
 
@@ -280,6 +302,17 @@ def canonicalize_profiles(value: dict) -> dict:
             key: json_number(float(raw['notes'][key]))
             for key in sorted(raw['notes'], key=lambda item: int(item))
         }
+        fingerprints = {}
+        raw_prints = raw.get('fingerprints') or {}
+        if isinstance(raw_prints, dict):
+            for key in sorted(raw_prints, key=lambda item: int(item)):
+                peaks = []
+                for peak in raw_prints[key]:
+                    peaks.append({
+                        'hz': json_number(float(peak['hz'])),
+                        'strength': json_number(float(peak['strength'])),
+                    })
+                fingerprints[key] = peaks
         low = midi_bound(raw.get('lowMidi'), DEFAULT_LOW_MIDI)
         high = midi_bound(raw.get('highMidi'), DEFAULT_HIGH_MIDI)
         profiles.append({
@@ -289,6 +322,7 @@ def canonicalize_profiles(value: dict) -> dict:
             'lowMidi': low,
             'highMidi': high,
             'notes': notes,
+            'fingerprints': fingerprints,
         })
     active = value.get('activeId') or None
     return {

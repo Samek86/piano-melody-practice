@@ -7,6 +7,7 @@ import {
   DEFAULT_RANGE_LOW_MIDI,
   DEFAULT_REFERENCE_A4_HZ
 } from './pitchCalibration.ts';
+import type { SpectralPeak } from './fingerprint.ts';
 
 const STORAGE_KEY = 'piano-practice-piano-profiles';
 const ID_OK = /^[A-Za-z0-9_-]{1,80}$/;
@@ -21,6 +22,8 @@ export interface PianoProfile {
   highMidi: number;
   /** MIDI note as a decimal string → measured Hz. May sit far from that note's standard pitch. */
   notes: Record<string, number>;
+  /** Recurring partials for a key. Absent on profiles measured before fingerprints. */
+  fingerprints: Record<string, SpectralPeak[]>;
 }
 
 export interface PianoProfileDocument {
@@ -81,6 +84,35 @@ function cleanNotes(value: unknown): Record<string, number> {
   return notes;
 }
 
+function cleanPeaks(value: unknown): SpectralPeak[] | null {
+  if (!Array.isArray(value) || value.length < 2 || value.length > 8) return null;
+  const peaks: SpectralPeak[] = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object') return null;
+    const hz = (entry as { hz?: unknown }).hz;
+    const strength = (entry as { strength?: unknown }).strength;
+    if (typeof hz !== 'number' || !Number.isFinite(hz) || hz < 1 || hz > 20000) return null;
+    if (typeof strength !== 'number' || !Number.isFinite(strength) || strength < 0 || strength > 1) {
+      return null;
+    }
+    peaks.push({ hz, strength });
+  }
+  return peaks;
+}
+
+function cleanFingerprints(value: unknown): Record<string, SpectralPeak[]> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const fingerprints: Record<string, SpectralPeak[]> = {};
+  for (const [key, peaks] of Object.entries(value as Record<string, unknown>)) {
+    if (!/^\d+$/.test(key)) continue;
+    const midi = Number(key);
+    if (!Number.isInteger(midi) || midi < 0 || midi > 127 || String(midi) !== key) continue;
+    const cleaned = cleanPeaks(peaks);
+    if (cleaned) fingerprints[key] = cleaned;
+  }
+  return fingerprints;
+}
+
 function cleanProfile(value: unknown): PianoProfile | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Partial<PianoProfile>;
@@ -105,7 +137,8 @@ function cleanProfile(value: unknown): PianoProfile | null {
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : '',
     lowMidi,
     highMidi,
-    notes: cleanNotes(raw.notes)
+    notes: cleanNotes(raw.notes),
+    fingerprints: cleanFingerprints(raw.fingerprints)
   };
 }
 
@@ -177,6 +210,17 @@ export function measuredHzByMidi(document: PianoProfileDocument): Map<number, nu
   return map;
 }
 
+export function fingerprintsByMidi(document: PianoProfileDocument): Map<number, SpectralPeak[]> {
+  const map = new Map<number, SpectralPeak[]>();
+  const profile = activeProfile(document);
+  if (!profile) return map;
+  for (const [key, peaks] of Object.entries(profile.fingerprints)) {
+    const midi = Number(key);
+    if (Number.isInteger(midi) && peaks.length >= 2) map.set(midi, peaks);
+  }
+  return map;
+}
+
 function touch(document: PianoProfileDocument, now: string): PianoProfileDocument {
   return { ...document, updatedAt: now };
 }
@@ -193,7 +237,8 @@ export function createProfile(
     updatedAt: now,
     lowMidi: DEFAULT_RANGE_LOW_MIDI,
     highMidi: DEFAULT_RANGE_HIGH_MIDI,
-    notes: {}
+    notes: {},
+    fingerprints: {}
   };
   return touch(
     {
@@ -279,18 +324,24 @@ export function setMeasuredNote(
   profileId: string,
   midi: number,
   hz: number,
-  now = new Date().toISOString()
+  now = new Date().toISOString(),
+  peaks?: SpectralPeak[]
 ): PianoProfileDocument {
   if (!Number.isInteger(midi) || midi < 0 || midi > 127) return document;
   if (!Number.isFinite(hz) || hz < 1 || hz > 20000) return document;
+  const storedPeaks = cleanPeaks(peaks) ?? undefined;
   let found = false;
   const profiles = document.profiles.map((profile) => {
     if (profile.id !== profileId) return profile;
     found = true;
+    const fingerprints = { ...profile.fingerprints };
+    if (storedPeaks) fingerprints[String(midi)] = storedPeaks;
+    else delete fingerprints[String(midi)];
     return {
       ...profile,
       updatedAt: now,
-      notes: { ...profile.notes, [String(midi)]: hz }
+      notes: { ...profile.notes, [String(midi)]: hz },
+      fingerprints
     };
   });
   if (!found) return document;

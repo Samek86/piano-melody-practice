@@ -5,7 +5,7 @@ import { AudioCapture } from '../modules/audio/AudioCapture';
 import { takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
 import { createMicPitchDetector, readMicFrame, type MicHoldState } from '../modules/audio/micPipeline';
 import { NoteMatcher, isWithinCentsTolerance } from '../modules/game/NoteMatcher';
-import { measuredHzByMidi } from '../modules/calibration/pianoProfiles';
+import { fingerprintsByMidi, measuredHzByMidi } from '../modules/calibration/pianoProfiles';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { SoftKeyboard } from './SoftKeyboard';
 import { midiToNoteName, isRest, firstPlayableNoteIndex } from '../utils';
@@ -27,12 +27,15 @@ export const PracticeScreen: React.FC = () => {
   } = useAppStore();
   const profileDoc = usePianoProfileDocument();
   const measured = React.useMemo(() => measuredHzByMidi(profileDoc), [profileDoc]);
+  const fingerprints = React.useMemo(() => fingerprintsByMidi(profileDoc), [profileDoc]);
   const measuredRef = React.useRef(measured);
+  const fingerprintsRef = React.useRef(fingerprints);
   const tuningRef = React.useRef({
     a4: profileDoc.referenceA4Hz,
     tolerance: profileDoc.calibratedToleranceCents
   });
   measuredRef.current = measured;
+  fingerprintsRef.current = fingerprints;
   tuningRef.current = {
     a4: profileDoc.referenceA4Hz,
     tolerance: profileDoc.calibratedToleranceCents
@@ -204,6 +207,7 @@ export const PracticeScreen: React.FC = () => {
       a4Hz: settings.a4Hz,
       getA4Hz: () => tuningRef.current.a4,
       measuredHzForMidi: (midi) => measuredRef.current.get(midi),
+      peaksForMidi: (midi) => fingerprintsRef.current.get(midi),
       calibratedToleranceCents: () => tuningRef.current.tolerance
     });
     const firstPlayable = firstPlayableNoteIndex(currentSong.notes, 0);
@@ -306,7 +310,7 @@ export const PracticeScreen: React.FC = () => {
           onPitchDetected(frequency, frame.clarity);
         }
 
-        const matchResult = noteMatcherRef.current.checkMatch(frequency, frame.peak);
+        const matchResult = noteMatcherRef.current.checkMatch(frequency, frame.peak, frame.peaks);
         const noteIdx = currentNoteIndexRef.current;
 
         if (matchResult.matched) {

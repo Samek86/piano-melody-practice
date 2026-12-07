@@ -5,13 +5,10 @@ import { bootstrapAudioCapture, takeBootstrappedAudioCapture } from '../modules/
 import {
   chromaticRange,
   captureOutcome,
-  collisionWarningText,
   DEFAULT_RANGE_HIGH_MIDI,
   DEFAULT_RANGE_LOW_MIDI,
-  findCloseMeasurements,
   formatHz,
   measurementProgress,
-  measurementWarning,
   pushCaptureSample,
   SELECTABLE_RANGE_HIGH_MIDI,
   SELECTABLE_RANGE_LOW_MIDI,
@@ -20,6 +17,7 @@ import {
   startCapture,
   type CaptureSession
 } from '../modules/calibration/pitchCalibration';
+import { aggregateFingerprint, type SpectralPeak } from '../modules/calibration/fingerprint';
 import {
   activeProfile,
   createProfile,
@@ -84,6 +82,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
   const [micReady, setMicReady] = React.useState(false);
   const fileRef = React.useRef<HTMLInputElement>(null);
   const sessionRef = React.useRef<CaptureSession | null>(null);
+  const peakFramesRef = React.useRef<SpectralPeak[][]>([]);
   const finishRef = React.useRef<(midi: number, hz: number | null) => void>(() => {});
   const startMicRef = React.useRef<(() => void) | null>(null);
   const remoteTimer = React.useRef<number | null>(null);
@@ -133,15 +132,22 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
   finishRef.current = (midi, hz) => {
     setMeasuringMidi(null);
     sessionRef.current = null;
-    if (hz == null) {
+    const frames = peakFramesRef.current;
+    peakFramesRef.current = [];
+    if (hz == null && frames.length === 0) {
       setBanner('소리를 감지하지 못했습니다. 건반을 1–2초 누르고 다시 측정해 주세요.');
       return;
     }
     const latest = loadProfiles();
     if (!latest.activeId) return;
-    const next = setMeasuredNote(latest, latest.activeId, midi, hz);
-    commit(next);
-    setBanner(measurementWarning(midi, hz, next.referenceA4Hz));
+    const fingerprint = aggregateFingerprint(frames, latest.calibratedToleranceCents);
+    const storedHz = fingerprint?.hz ?? hz;
+    if (storedHz == null) {
+      setBanner('소리를 감지하지 못했습니다. 건반을 1–2초 누르고 다시 측정해 주세요.');
+      return;
+    }
+    commit(setMeasuredNote(latest, latest.activeId, midi, storedHz, new Date().toISOString(), fingerprint?.peaks));
+    setBanner(null);
   };
 
   React.useEffect(() => {
@@ -170,6 +176,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
         }
         const session = sessionRef.current;
         if (session) {
+          if (frame.peaks.length > 0) peakFramesRef.current.push(frame.peaks);
           const next = pushCaptureSample(session, now, hz);
           sessionRef.current = next;
           const outcome = captureOutcome(next, now);
@@ -237,6 +244,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
     }
     setBanner(null);
     setMeasuringMidi(midi);
+    peakFramesRef.current = [];
     sessionRef.current = startCapture(midi, Date.now());
   };
 
@@ -266,7 +274,6 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
 
   const measured = profile?.notes ?? {};
   const progress = measurementProgress(notes, measured);
-  const collisions = findCloseMeasurements(measured);
   const safeName = (profile?.name ?? 'piano').replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40);
 
   return (
@@ -280,10 +287,9 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
         </div>
         <p className="calibration-help">
           피아노의 낮은 음과 높은 음을 고르면 그 사이 건반을 하나씩 측정합니다. 기본은
-          미니 피아노 파3–도6입니다. 측정값은 그 건반의 기준으로 저장되며, 마이크가 다른
-          음이나 다른 옥타브처럼 들어도 버리지 않습니다. 보정된 음은 측정 주파수 ±
-          {doc.calibratedToleranceCents}센트(배음 1/2·2·3배 포함) 안에서 맞다고 봅니다.
-          아직 측정하지 않은 음은 표준 음고 ±100센트를 사용합니다.
+          미니 피아노 파3–도6입니다. 한 건반을 누르면 반복해서 들리는 봉우리 몇 개를
+          그 건반의 소리로 저장합니다. 연습 중에는 그 봉우리가 다른 건반보다 더 잘 맞을 때
+          인정합니다. 아직 측정하지 않은 음은 표준 음고 ±100센트를 사용합니다.
         </p>
 
         <div className="calibration-toolbar">
@@ -467,13 +473,8 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
           </div>
         </div>
 
-        {banner && <p className="calibration-warning">{banner}</p>}
-        {collisions.map((pair) => (
-          <p key={`${pair.midiA}-${pair.midiB}`} className="calibration-warning">
-            {collisionWarningText(pair)}
-          </p>
-        ))}
-        {micError && <p className="calibration-warning">{micError}</p>}
+        {banner && <p className="calibration-notice">{banner}</p>}
+        {micError && <p className="calibration-notice">{micError}</p>}
 
         <div className="calibration-monitor">
           <PitchMonitor
@@ -499,7 +500,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
           {notes.map((midi) => {
             const stored = measured[String(midi)];
             const hasValue = typeof stored === 'number' && Number.isFinite(stored) && stored > 0;
-            const warning = hasValue ? measurementWarning(midi, stored, doc.referenceA4Hz) : null;
+            const peaks = profile?.fingerprints?.[String(midi)];
             const measuring = measuringMidi === midi;
             return (
               <div
@@ -546,7 +547,11 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
                     </>
                   )}
                 </span>
-                {warning && <p className="calibration-row-warning">{warning}</p>}
+                {peaks && peaks.length > 0 && (
+                  <span className="calibration-peaks">
+                    {peaks.map((item) => Math.round(item.hz)).join(' · ')} Hz
+                  </span>
+                )}
               </div>
             );
           })}

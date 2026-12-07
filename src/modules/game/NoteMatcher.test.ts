@@ -53,6 +53,23 @@ function tick(matcher: NoteMatcher, freq: number | null, peak: number, ms: numbe
   return last;
 }
 
+function tickPeaks(
+  matcher: NoteMatcher,
+  freq: number,
+  peaks: { hz: number; strength: number }[],
+  ms: number
+) {
+  const step = 10;
+  let last = matcher.checkMatch(freq, HIGH, peaks);
+  if (last.matched) return last;
+  for (let elapsed = step; elapsed <= ms; elapsed += step) {
+    now += step;
+    last = matcher.checkMatch(freq, HIGH, peaks);
+    if (last.matched) return last;
+  }
+  return last;
+}
+
 function matchFirstC(matcher: NoteMatcher) {
   matcher.setTargetNote(60);
   const result = tick(matcher, C4, HIGH, 60);
@@ -425,4 +442,56 @@ test('a short off-pitch blip does not wipe sustain progress toward D', () => {
   now += 40;
   const result = matcher.checkMatch(d4, HIGH);
   assert.equal(result.matched, true);
+});
+
+test('a fingerprint accepts the key when another harmonic is loudest, and an Hz-only note stays on frequency', () => {
+  const f3 = [
+    { hz: 706, strength: 1 },
+    { hz: 353, strength: 0.45 },
+    { hz: 530, strength: 0.35 },
+    { hz: 177, strength: 0.2 }
+  ];
+  const f4 = [
+    { hz: 706, strength: 1 },
+    { hz: 353, strength: 0.4 },
+    { hz: 1059, strength: 0.45 },
+    { hz: 1412, strength: 0.3 }
+  ];
+  const library = new Map<number, typeof f3>([
+    [53, f3],
+    [65, f4]
+  ]);
+  const matcher = createMatcher({
+    ...MIC_WINDOW,
+    calibratedToleranceCents: 30,
+    measuredHzForMidi: (midi) => (midi === 60 ? 261.6 : undefined),
+    peaksForMidi: (midi) => library.get(midi)
+  });
+  const loudFourth = [
+    { hz: 706, strength: 1 },
+    { hz: 353, strength: 0.5 },
+    { hz: 530, strength: 0.3 },
+    { hz: 177, strength: 0.15 }
+  ];
+  const loudSecond = [
+    { hz: 353, strength: 1 },
+    { hz: 706, strength: 0.6 },
+    { hz: 177, strength: 0.2 },
+    { hz: 530, strength: 0.25 }
+  ];
+  matcher.setTargetNote(53);
+  assert.equal(tickPeaks(matcher, 706, loudFourth, 60).matched, true);
+  matcher.reset();
+  matcher.setTargetNote(53);
+  assert.equal(tickPeaks(matcher, 353, loudSecond, 60).matched, true);
+  matcher.reset();
+  matcher.setTargetNote(65);
+  assert.equal(tickPeaks(matcher, 706, loudFourth, 60).matched, false);
+
+  matcher.reset();
+  matcher.setTargetNote(60);
+  assert.equal(tick(matcher, 261.6, HIGH, 60).matched, true);
+  matcher.reset();
+  matcher.setTargetNote(60);
+  assert.equal(tick(matcher, freqCents(261.6, 40), HIGH, 60).matched, false);
 });
