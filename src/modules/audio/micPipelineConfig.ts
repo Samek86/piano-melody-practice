@@ -9,18 +9,19 @@ export const MIC_PITCH_DETECTOR_OPTIONS = {
   analysisInterval: 40,
   noiseGate: -68,
   minFrequency: 55,
-  maxFrequency: 2500,
+  maxFrequency: 5000,
   minReliableHz: 90,
   skipLowFrequencyGate: false
 } as const;
 
 /**
- * Spectrum peak options. These match AudioCapture.getSpectrumPeak() defaults:
- * 90–2000 Hz, drop a weak low peak, fold harmonics.
+ * Spectrum peak options. Same band for practice and calibration:
+ * 90–5000 Hz so a toy piano two octaves sharp (C6 ≈ 4234 Hz) still fits,
+ * drop a weak low peak, fold harmonics for the single displayed frequency.
  */
 export const MIC_SPECTRUM_OPTIONS = {
   minHz: 90,
-  maxHz: 2000,
+  maxHz: 5000,
   foldHarmonics: true,
   requireLowProminence: true
 } as const;

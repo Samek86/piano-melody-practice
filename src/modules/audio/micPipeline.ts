@@ -51,7 +51,7 @@ export function readMicFrame(
   });
   const buffer = capture.getAudioBuffer();
   const yinResult = buffer ? detector.detect(buffer) : null;
-  const yinFreq = yinResult?.frequency ?? null;
+  const yinFreq = yinResult?.trusted === false ? null : (yinResult?.frequency ?? null);
   if (yinFreq != null) {
     hold.lastYin = { freq: yinFreq, at: now };
   }

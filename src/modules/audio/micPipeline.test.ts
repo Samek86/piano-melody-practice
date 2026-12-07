@@ -19,12 +19,12 @@ test('practice and calibration build the same pitch detector', () => {
   assert.deepEqual(practiceRest, calibrationRest);
   assert.deepEqual(practiceRest, MIC_PITCH_DETECTOR_OPTIONS);
   assert.equal(MIC_PITCH_DETECTOR_OPTIONS.minFrequency, 55);
-  assert.equal(MIC_PITCH_DETECTOR_OPTIONS.maxFrequency, 2500);
+  assert.equal(MIC_PITCH_DETECTOR_OPTIONS.maxFrequency, 5000);
   assert.equal(MIC_PITCH_DETECTOR_OPTIONS.minReliableHz, 90);
   assert.equal(MIC_PITCH_DETECTOR_OPTIONS.skipLowFrequencyGate, false);
   assert.deepEqual(MIC_SPECTRUM_OPTIONS, {
     minHz: 90,
-    maxHz: 2000,
+    maxHz: 5000,
     foldHarmonics: true,
     requireLowProminence: true
   });
@@ -53,4 +53,7 @@ test('both screens read the mic only through the shared frame reader', () => {
   assert.doesNotMatch(calibration, /collisionWarningText/);
   assert.doesNotMatch(calibration, /가깝습니다/);
   assert.doesNotMatch(calibration, /다른 음처럼/);
+  assert.doesNotMatch(calibration, /fingerprint\?\.hz/);
+  assert.match(calibration, /hzToStore\(hz\)/);
+  assert.match(calibration, /void pushRemote\(\)/);
 });

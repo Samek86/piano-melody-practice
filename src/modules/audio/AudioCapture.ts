@@ -80,7 +80,7 @@ export class AudioCapture {
     const sampleRate = this.audioContext.sampleRate;
     const binHz = sampleRate / this.analyser.fftSize;
     const minHz = options?.minHz ?? 90;
-    const maxHz = options?.maxHz ?? 2000;
+    const maxHz = options?.maxHz ?? 5000;
     const foldHarmonics = options?.foldHarmonics ?? true;
     const requireLowProminence = options?.requireLowProminence ?? true;
     const minBin = Math.max(1, Math.floor(minHz / binHz));
@@ -133,7 +133,7 @@ export class AudioCapture {
       this.freqBuffer,
       binHz,
       options?.minHz ?? 90,
-      options?.maxHz ?? 2000,
+      options?.maxHz ?? 5000,
       options?.limit ?? 8
     );
   }

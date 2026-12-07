@@ -2,6 +2,7 @@ import type { MatchResult } from '../../types';
 import { frequencyToMidi, midiToFrequency } from '../../utils.ts';
 import { clampCalibratedTolerance } from '../calibration/pitchCalibration.ts';
 import {
+  aggregateFingerprint,
   judgeFingerprint,
   type FingerprintKey,
   type SpectralPeak
@@ -192,6 +193,7 @@ export class NoteMatcher {
   private minPeakSinceMatch: number = 0;
   private releaseGateArmedTime: number = 0;
   private livePeaks: SpectralPeak[] = [];
+  private recentPeakFrames: Array<{ t: number; peaks: SpectralPeak[] }> = [];
 
   constructor(config: NoteMatchingConfig) {
     this.config = config;
@@ -233,6 +235,18 @@ export class NoteMatcher {
     return clampCalibratedTolerance(tolerance);
   }
 
+  /** Same 150–200 ms window calibration uses, so one noisy frame cannot decide. */
+  private rememberPeaks(peaks: SpectralPeak[], now: number): void {
+    if (peaks.length > 0) this.recentPeakFrames.push({ t: now, peaks });
+    const cutoff = now - 180;
+    this.recentPeakFrames = this.recentPeakFrames.filter((frame) => frame.t >= cutoff);
+    const aggregated = aggregateFingerprint(
+      this.recentPeakFrames.map((frame) => frame.peaks),
+      this.calibratedTolerance()
+    );
+    this.livePeaks = aggregated?.peaks ?? [];
+  }
+
   private evaluateFrequency(
     detectedFrequency: number,
     midi: number,
@@ -241,20 +255,20 @@ export class NoteMatcher {
     sharpToleranceCents: number
   ): ExpectedFrequencyMatch {
     const peaks = this.storedPeaks(midi);
-    if (peaks) {
-      if (this.livePeaks.length === 0) {
-        return { matched: false, centsOff: 200 };
-      }
+    if (peaks && this.livePeaks.length > 0) {
       const judgement = judgeFingerprint(
         this.livePeaks,
         this.fingerprintKeys(),
         midi,
         this.calibratedTolerance()
       );
-      return {
-        matched: judgement.matched,
-        centsOff: judgement.matched || judgement.explains ? judgement.centsOff : 200
-      };
+      if (judgement.matched) {
+        return { matched: true, centsOff: judgement.centsOff };
+      }
+      // A tie falls through to Hz. A clear loss to another key does not.
+      if (!judgement.ambiguous) {
+        return { matched: false, centsOff: judgement.centsOff };
+      }
     }
     const measured = this.measuredHz(midi);
     if (measured != null) {
@@ -345,6 +359,7 @@ export class NoteMatcher {
   ): MatchResult {
     const now = Date.now();
     this.livePeaks = livePeaks;
+    this.rememberPeaks(livePeaks, now);
 
     if (!this.currentTargetNote) {
       this.matchStartTime = null;
@@ -505,6 +520,8 @@ export class NoteMatcher {
     this.peakAtMatch = 0;
     this.minPeakSinceMatch = 0;
     this.releaseGateArmedTime = 0;
+    this.livePeaks = [];
+    this.recentPeakFrames = [];
     this.clearReleaseGate();
   }
 }

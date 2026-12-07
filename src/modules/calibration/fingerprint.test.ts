@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import { peaksFromSpectrum, type SpectralPeak } from '../audio/spectralPeaks.ts';
 import {
   aggregateFingerprint,
+  fingerprintsForJudging,
   judgeFingerprint,
   type FingerprintKey
 } from './fingerprint.ts';
@@ -91,4 +92,26 @@ test('a shared harmonic alone does not pass, and octave siblings stay distinct',
   assert.equal(g5.matched, true);
   assert.equal(judgeFingerprint([peak(784, 1)], keys, 67, 30).matched, false);
   assert.equal(judgeFingerprint([peak(784, 1)], keys, 79, 30).matched, false);
+});
+
+test('body resonance shared by half the keys is dropped, and identical leftovers use Hz', () => {
+  const body = [peak(310.5, 1), peak(269.5, 1)];
+  const raw = new Map<number, ReturnType<typeof peak>[]>([
+    [72, body],
+    [77, [peak(310.5, 1), peak(269.5, 0.9)]],
+    [60, [peak(1060, 1), peak(2120, 0.6), peak(310.5, 0.4)]],
+    [65, [peak(1412, 1), peak(2824, 0.5)]]
+  ]);
+  const fundamentals = new Map<number, number>([
+    [72, 2117],
+    [77, 2826],
+    [60, 1060],
+    [65, 1412]
+  ]);
+  const usable = fingerprintsForJudging(raw, fundamentals, 50);
+  assert.equal(usable.has(72), false);
+  assert.equal(usable.has(77), false);
+  assert.ok(usable.get(60)?.every((item) => Math.abs(item.hz - 310.5) > 20));
+  assert.equal(usable.get(60)?.[0].strength, 1);
+  assert.ok(usable.has(65));
 });
