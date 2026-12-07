@@ -29,7 +29,7 @@ export const SELECTABLE_RANGE_HIGH_MIDI = 108;
  * or a detector glitch, not a rejected note.
  */
 export const CAPTURE_MIN_HZ = 80;
-export const CAPTURE_MAX_HZ = 4000;
+export const CAPTURE_MAX_HZ = 5000;
 
 /**
  * After the first detected frame, keep listening this long and store the median
@@ -79,6 +79,12 @@ export function startCapture(midi: number, now: number): CaptureSession {
 }
 
 /** True for any finite Hz in the capture band. The expected MIDI note is not consulted. */
+/** Hz written onto a key. Always the median mic reading, never a fingerprint peak. */
+export function hzToStore(medianHz: number | null): number | null {
+  if (medianHz == null || !Number.isFinite(medianHz) || !(medianHz > 0)) return null;
+  return medianHz;
+}
+
 export function isCapturableFrequency(hz: number | null | undefined): hz is number {
   return typeof hz === 'number' && Number.isFinite(hz) && hz >= CAPTURE_MIN_HZ && hz <= CAPTURE_MAX_HZ;
 }

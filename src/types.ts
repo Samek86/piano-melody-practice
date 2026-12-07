@@ -36,6 +36,8 @@ export interface PitchDetectionResult {
   frequency: number | null;
   clarity: number;
   timestamp: number;
+  /** False when the only estimate is the integer-lag autocorrelation fallback. */
+  trusted?: boolean;
 }
 
 export interface MatchResult {

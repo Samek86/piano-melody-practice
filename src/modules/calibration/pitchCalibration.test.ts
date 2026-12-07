@@ -17,6 +17,7 @@ import {
   formatCents,
   formatHz,
   gaugePercent,
+  hzToStore,
   isCapturableFrequency,
   measurementProgress,
   measurementWarning,
@@ -85,7 +86,7 @@ test('measurements within about 60 cents warn, and a whole tone apart does not',
   assert.match(collisionWarningText(pairs[0]), /60센트/);
 });
 
-test('capture keeps any pitch from 80 to 4000 Hz and ignores the expected note', () => {
+test('capture keeps any pitch from 80 to 5000 Hz and ignores the expected note', () => {
   assert.equal(isCapturableFrequency(CAPTURE_MIN_HZ), true);
   assert.equal(isCapturableFrequency(CAPTURE_MAX_HZ), true);
   assert.equal(isCapturableFrequency(CAPTURE_MIN_HZ - 0.1), false);
@@ -99,13 +100,14 @@ test('capture keeps any pitch from 80 to 4000 Hz and ignores the expected note',
   session = pushCaptureSample(session, 400, 3500);
   session = pushCaptureSample(session, 500, 50);
   session = pushCaptureSample(session, 600, 5000);
+  session = pushCaptureSample(session, 700, 5200);
   assert.deepEqual(
     session.samples.map((sample) => sample.hz),
-    [80, 147, 3500]
+    [80, 147, 3500, 5000]
   );
   assert.equal(session.midi, 62);
   // The early frames are the attack. The settled reading is kept even though it is not D4.
-  assert.equal(stableMedianHz(session.samples), 3500);
+  assert.equal(stableMedianHz(session.samples), 4250);
 });
 
 test('default keyboard is F3–C6 and song notes outside that choice are listed', () => {
@@ -155,4 +157,10 @@ test('live pitch reports cents against the calibrated value and against A4 = 445
   const uncalibrated = describeLivePitch(d4, 445, {});
   assert.equal(uncalibrated?.calibratedHz, null);
   assert.equal(describeLivePitch(null, 445, {}), null);
+});
+
+test('the stored Hz is the median reading, not the loudest fingerprint peak', () => {
+  assert.equal(hzToStore(2117), 2117);
+  assert.equal(hzToStore(null), null);
+  assert.equal(hzToStore(0), null);
 });

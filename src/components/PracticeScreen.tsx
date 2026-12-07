@@ -5,7 +5,9 @@ import { AudioCapture } from '../modules/audio/AudioCapture';
 import { takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
 import { createMicPitchDetector, readMicFrame, type MicHoldState } from '../modules/audio/micPipeline';
 import { NoteMatcher, isWithinCentsTolerance } from '../modules/game/NoteMatcher';
-import { fingerprintsByMidi, measuredHzByMidi } from '../modules/calibration/pianoProfiles';
+import { fingerprintsByMidi } from '../modules/calibration/pianoProfiles';
+import { fingerprintsForJudging } from '../modules/calibration/fingerprint';
+import { judgingHzByMidi } from '../modules/calibration/octaveOffset';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { SoftKeyboard } from './SoftKeyboard';
 import { midiToNoteName, isRest, firstPlayableNoteIndex } from '../utils';
@@ -26,8 +28,16 @@ export const PracticeScreen: React.FC = () => {
     setAppState
   } = useAppStore();
   const profileDoc = usePianoProfileDocument();
-  const measured = React.useMemo(() => measuredHzByMidi(profileDoc), [profileDoc]);
-  const fingerprints = React.useMemo(() => fingerprintsByMidi(profileDoc), [profileDoc]);
+  const measured = React.useMemo(() => judgingHzByMidi(profileDoc), [profileDoc]);
+  const fingerprints = React.useMemo(
+    () =>
+      fingerprintsForJudging(
+        fingerprintsByMidi(profileDoc),
+        measured,
+        profileDoc.calibratedToleranceCents
+      ),
+    [profileDoc, measured]
+  );
   const measuredRef = React.useRef(measured);
   const fingerprintsRef = React.useRef(fingerprints);
   const tuningRef = React.useRef({

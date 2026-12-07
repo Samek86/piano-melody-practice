@@ -8,6 +8,7 @@ import {
   DEFAULT_RANGE_HIGH_MIDI,
   DEFAULT_RANGE_LOW_MIDI,
   formatHz,
+  hzToStore,
   measurementProgress,
   pushCaptureSample,
   SELECTABLE_RANGE_HIGH_MIDI,
@@ -100,7 +101,6 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
     });
     return () => {
       cancelled = true;
-      if (remoteTimer.current != null) window.clearTimeout(remoteTimer.current);
     };
   }, []);
 
@@ -116,6 +116,12 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
       setSyncText(profileErrorMessage());
     }
   }, []);
+
+  React.useEffect(() => {
+    return () => {
+      if (remoteTimer.current != null) void pushRemote();
+    };
+  }, [pushRemote]);
 
   const commit = React.useCallback(
     (next: PianoProfileDocument) => {
@@ -141,7 +147,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
     const latest = loadProfiles();
     if (!latest.activeId) return;
     const fingerprint = aggregateFingerprint(frames, latest.calibratedToleranceCents);
-    const storedHz = fingerprint?.hz ?? hz;
+    const storedHz = hzToStore(hz);
     if (storedHz == null) {
       setBanner('소리를 감지하지 못했습니다. 건반을 1–2초 누르고 다시 측정해 주세요.');
       return;

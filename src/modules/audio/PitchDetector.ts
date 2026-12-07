@@ -1,5 +1,5 @@
 import PitchFinder from 'pitchfinder';
-import { PitchDetectionResult } from '../../types';
+import type { PitchDetectionResult } from '../../types.ts';
 
 export interface PitchDetectionConfig {
   sampleRate: number;
@@ -62,13 +62,20 @@ export class PitchDetector {
 
     let frequency = this.sanitizeFrequency(this.detectPitch(audioBuffer));
     let clarity = 0.9;
+    let trusted = frequency != null;
     if (frequency == null) {
       frequency = this.sanitizeFrequency(this.detectPitchLoose(audioBuffer));
       clarity = 0.8;
+      trusted = frequency != null;
     }
     if (frequency == null) {
+      // Integer lag (sampleRate / N) with no interpolation. A high tone whose
+      // real period is not an integer often lands on a low subharmonic, such
+      // as 48000/68 ≈ 706 Hz for a 2117 Hz C5. Do not treat that as a pitch
+      // we are willing to store.
       frequency = this.sanitizeFrequency(this.detectPitchAutocorrelation(audioBuffer));
-      clarity = 0.75;
+      clarity = 0.35;
+      trusted = false;
     }
 
     // Practice rejects below ~90 Hz so rumble is not reported as 레.
@@ -91,7 +98,8 @@ export class PitchDetector {
     return {
       frequency,
       clarity: frequency ? clarity : 0,
-      timestamp: now
+      timestamp: now,
+      trusted: Boolean(frequency) && trusted
     };
   }
 
