@@ -257,6 +257,19 @@ def is_profile(value: object) -> bool:
                 return False
             if not is_finite_number(strength) or not (0 <= float(strength) <= 1):
                 return False
+    low_res = value.get('resonanceLowHz', None)
+    high_res = value.get('resonanceHighHz', None)
+    if low_res is None and high_res is None:
+        pass
+    elif (
+        is_finite_number(low_res)
+        and is_finite_number(high_res)
+        and 40 <= float(low_res) < float(high_res) <= 2000
+        and float(high_res) - float(low_res) >= 10
+    ):
+        pass
+    else:
+        return False
     return True
 
 
@@ -315,7 +328,7 @@ def canonicalize_profiles(value: dict) -> dict:
                 fingerprints[key] = peaks
         low = midi_bound(raw.get('lowMidi'), DEFAULT_LOW_MIDI)
         high = midi_bound(raw.get('highMidi'), DEFAULT_HIGH_MIDI)
-        profiles.append({
+        stored = {
             'id': raw['id'],
             'name': raw['name'].strip(),
             'updatedAt': raw.get('updatedAt'),
@@ -323,7 +336,13 @@ def canonicalize_profiles(value: dict) -> dict:
             'highMidi': high,
             'notes': notes,
             'fingerprints': fingerprints,
-        })
+        }
+        low_res = raw.get('resonanceLowHz', None)
+        high_res = raw.get('resonanceHighHz', None)
+        if is_finite_number(low_res) and is_finite_number(high_res):
+            stored['resonanceLowHz'] = json_number(float(low_res))
+            stored['resonanceHighHz'] = json_number(float(high_res))
+        profiles.append(stored)
     active = value.get('activeId') or None
     return {
         'activeId': active,

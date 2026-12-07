@@ -8,6 +8,10 @@ export class AudioCapture {
   private analyser: AnalyserNode | null = null;
   private sourceNode: MediaStreamAudioSourceNode | null = null;
   private freqBuffer: Float32Array | null = null;
+  private clipChunks: Float32Array[] = [];
+  private clipRecording = false;
+  private clipNode: ScriptProcessorNode | null = null;
+  private clipMute: GainNode | null = null;
 
   get isReady(): boolean {
     return !!(this.audioContext && this.analyser);
@@ -50,6 +54,58 @@ export class AudioCapture {
 
   getSampleRate(): number {
     return this.audioContext?.sampleRate ?? 44100;
+  }
+
+  /** Keep the latest ~1.5 s of mic audio for a calibration diagnostic download. */
+  beginMeasurementClip(): void {
+    this.clipChunks = [];
+    this.clipRecording = true;
+    this.ensureClipNode();
+  }
+
+  discardMeasurementClip(): void {
+    this.clipRecording = false;
+    this.clipChunks = [];
+  }
+
+  takeMeasurementClip(): { samples: Float32Array; sampleRate: number } | null {
+    this.clipRecording = false;
+    const sampleRate = this.getSampleRate();
+    const chunks = this.clipChunks;
+    this.clipChunks = [];
+    if (chunks.length === 0) return null;
+    const length = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
+    const samples = new Float32Array(length);
+    let offset = 0;
+    for (const chunk of chunks) {
+      samples.set(chunk, offset);
+      offset += chunk.length;
+    }
+    return { samples, sampleRate };
+  }
+
+  private ensureClipNode(): void {
+    if (this.clipNode || !this.audioContext || !this.sourceNode) return;
+    if (typeof this.audioContext.createScriptProcessor !== 'function') return;
+    const node = this.audioContext.createScriptProcessor(4096, 1, 1);
+    const mute = this.audioContext.createGain();
+    mute.gain.value = 0;
+    node.onaudioprocess = (event) => {
+      if (!this.clipRecording || !this.audioContext) return;
+      const input = event.inputBuffer.getChannelData(0);
+      this.clipChunks.push(new Float32Array(input));
+      const maxSamples = Math.floor(this.audioContext.sampleRate * 1.5);
+      let total = this.clipChunks.reduce((sum, chunk) => sum + chunk.length, 0);
+      while (total > maxSamples && this.clipChunks.length > 1) {
+        total -= this.clipChunks[0].length;
+        this.clipChunks.shift();
+      }
+    };
+    this.sourceNode.connect(node);
+    node.connect(mute);
+    mute.connect(this.audioContext.destination);
+    this.clipNode = node;
+    this.clipMute = mute;
   }
 
   getAudioBuffer(): Float32Array | null {
@@ -189,6 +245,16 @@ export class AudioCapture {
     } catch {
       /* ignore */
     }
+    try {
+      this.clipNode?.disconnect();
+      this.clipMute?.disconnect();
+    } catch {
+      /* ignore */
+    }
+    this.clipNode = null;
+    this.clipMute = null;
+    this.clipRecording = false;
+    this.clipChunks = [];
     this.audioContext = null;
     this.mediaStream = null;
     this.analyser = null;
