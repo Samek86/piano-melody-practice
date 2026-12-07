@@ -24,6 +24,9 @@ export interface PianoProfile {
   notes: Record<string, number>;
   /** Recurring partials for a key. Absent on profiles measured before fingerprints. */
   fingerprints: Record<string, SpectralPeak[]>;
+  /** Inclusive body-resonance band. Null when the profile does not set one. */
+  resonanceLowHz: number | null;
+  resonanceHighHz: number | null;
 }
 
 export interface PianoProfileDocument {
@@ -113,6 +116,15 @@ function cleanFingerprints(value: unknown): Record<string, SpectralPeak[]> {
   return fingerprints;
 }
 
+function cleanResonanceBand(value: Partial<PianoProfile>): { low: number | null; high: number | null } {
+  const low = value.resonanceLowHz;
+  const high = value.resonanceHighHz;
+  if (typeof low !== 'number' || typeof high !== 'number') return { low: null, high: null };
+  if (!Number.isFinite(low) || !Number.isFinite(high)) return { low: null, high: null };
+  if (low < 40 || high > 2000 || high - low < 10) return { low: null, high: null };
+  return { low, high };
+}
+
 function cleanProfile(value: unknown): PianoProfile | null {
   if (!value || typeof value !== 'object') return null;
   const raw = value as Partial<PianoProfile>;
@@ -138,7 +150,9 @@ function cleanProfile(value: unknown): PianoProfile | null {
     lowMidi,
     highMidi,
     notes: cleanNotes(raw.notes),
-    fingerprints: cleanFingerprints(raw.fingerprints)
+    fingerprints: cleanFingerprints(raw.fingerprints),
+    resonanceLowHz: cleanResonanceBand(raw).low,
+    resonanceHighHz: cleanResonanceBand(raw).high
   };
 }
 
@@ -238,7 +252,9 @@ export function createProfile(
     lowMidi: DEFAULT_RANGE_LOW_MIDI,
     highMidi: DEFAULT_RANGE_HIGH_MIDI,
     notes: {},
-    fingerprints: {}
+    fingerprints: {},
+    resonanceLowHz: null,
+    resonanceHighHz: null
   };
   return touch(
     {
@@ -300,6 +316,30 @@ export function setProfileRange(
     if (profile.id !== profileId) return profile;
     found = true;
     return { ...profile, lowMidi: low, highMidi: high, updatedAt: now };
+  });
+  if (!found) return document;
+  return touch({ ...document, profiles }, now);
+}
+
+/** Set or clear the body-resonance band. Both ends are required; otherwise the band is cleared. */
+export function setResonanceBand(
+  document: PianoProfileDocument,
+  profileId: string,
+  lowHz: number | null,
+  highHz: number | null,
+  now = new Date().toISOString()
+): PianoProfileDocument {
+  const band = cleanResonanceBand({ resonanceLowHz: lowHz, resonanceHighHz: highHz });
+  let found = false;
+  const profiles = document.profiles.map((profile) => {
+    if (profile.id !== profileId) return profile;
+    found = true;
+    return {
+      ...profile,
+      resonanceLowHz: band.low,
+      resonanceHighHz: band.high,
+      updatedAt: now
+    };
   });
   if (!found) return document;
   return touch({ ...document, profiles }, now);

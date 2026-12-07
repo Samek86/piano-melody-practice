@@ -7,7 +7,7 @@ import { createMicPitchDetector, readMicFrame, type MicHoldState } from '../modu
 import { NoteMatcher, isWithinCentsTolerance } from '../modules/game/NoteMatcher';
 import { fingerprintsByMidi } from '../modules/calibration/pianoProfiles';
 import { fingerprintsForJudging } from '../modules/calibration/fingerprint';
-import { judgingHzByMidi } from '../modules/calibration/octaveOffset';
+import { activePitchContext } from '../modules/calibration/octaveOffset';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { SoftKeyboard } from './SoftKeyboard';
 import { midiToNoteName, isRest, firstPlayableNoteIndex } from '../utils';
@@ -28,16 +28,19 @@ export const PracticeScreen: React.FC = () => {
     setAppState
   } = useAppStore();
   const profileDoc = usePianoProfileDocument();
-  const measured = React.useMemo(() => judgingHzByMidi(profileDoc), [profileDoc]);
+  const pitch = React.useMemo(() => activePitchContext(profileDoc), [profileDoc]);
+  const measured = pitch.fundamentals;
   const fingerprints = React.useMemo(
     () =>
       fingerprintsForJudging(
         fingerprintsByMidi(profileDoc),
-        measured,
+        pitch.fundamentals,
         profileDoc.calibratedToleranceCents
       ),
-    [profileDoc, measured]
+    [profileDoc, pitch]
   );
+  const pitchRef = React.useRef(pitch);
+  pitchRef.current = pitch;
   const measuredRef = React.useRef(measured);
   const fingerprintsRef = React.useRef(fingerprints);
   const tuningRef = React.useRef({
@@ -217,6 +220,7 @@ export const PracticeScreen: React.FC = () => {
       a4Hz: settings.a4Hz,
       getA4Hz: () => tuningRef.current.a4,
       measuredHzForMidi: (midi) => measuredRef.current.get(midi),
+      hzTargetsForMidi: (midi) => pitchRef.current.targets.get(midi),
       peaksForMidi: (midi) => fingerprintsRef.current.get(midi),
       calibratedToleranceCents: () => tuningRef.current.tolerance
     });
@@ -307,7 +311,12 @@ export const PracticeScreen: React.FC = () => {
           audioCaptureRef.current,
           pitchDetectorRef.current,
           micHoldRef.current,
-          now
+          now,
+          {
+            isResonance: pitchRef.current.isResonance,
+            noteHz: pitchRef.current.noteHz,
+            toleranceCents: tuningRef.current.tolerance
+          }
         );
         const frequency = frame.frequency;
         if (now - lastMicUiRef.current > 80) {

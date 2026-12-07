@@ -1,6 +1,7 @@
 import React from 'react';
 import { AudioCapture } from '../modules/audio/AudioCapture';
 import { createMicPitchDetector, readMicFrame, type MicHoldState } from '../modules/audio/micPipeline';
+import { encodeWavMono } from '../modules/audio/wavFile';
 import { bootstrapAudioCapture, takeBootstrappedAudioCapture } from '../modules/audio/audioSession';
 import {
   chromaticRange,
@@ -33,8 +34,10 @@ import {
   setMeasuredNote,
   setProfileRange,
   setReferenceA4,
+  setResonanceBand,
   type PianoProfileDocument
 } from '../modules/calibration/pianoProfiles';
+import { activePitchContext } from '../modules/calibration/octaveOffset';
 import { putServerProfiles, syncPianoProfiles } from '../modules/calibration/pianoProfileSync';
 import { usePianoProfileDocument } from '../modules/calibration/usePianoProfiles';
 import { useSongCatalog } from '../modules/editor/songOverrides';
@@ -45,6 +48,25 @@ const SERVER_SAVE_DEBOUNCE_MS = 1000;
 
 function profileErrorMessage(): string {
   return '서버에 저장하지 못했습니다. 연결을 확인한 뒤 다시 저장해 주세요.';
+}
+
+interface MeasurementDiagnostic {
+  midi: number;
+  sampleRate: number;
+  samples: Float32Array;
+  frames: Array<{ t: number; hz: number | null; peaks: SpectralPeak[] }>;
+}
+
+function downloadBytes(filename: string, bytes: Uint8Array, type: string): void {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  const blob = new Blob([copy.buffer], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
 }
 
 function downloadJson(filename: string, data: unknown): void {
@@ -73,6 +95,8 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
     []
   );
   const [nameDraft, setNameDraft] = React.useState('');
+  const [bandLowDraft, setBandLowDraft] = React.useState('');
+  const [bandHighDraft, setBandHighDraft] = React.useState('');
   const [a4Draft, setA4Draft] = React.useState(String(doc.referenceA4Hz));
   const [syncText, setSyncText] = React.useState('이 기기의 프로필');
   const [banner, setBanner] = React.useState<string | null>(null);
@@ -84,6 +108,12 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
   const fileRef = React.useRef<HTMLInputElement>(null);
   const sessionRef = React.useRef<CaptureSession | null>(null);
   const peakFramesRef = React.useRef<SpectralPeak[][]>([]);
+  const diagFramesRef = React.useRef<MeasurementDiagnostic['frames']>([]);
+  const diagRef = React.useRef<MeasurementDiagnostic | null>(null);
+  const captureRef = React.useRef<AudioCapture | null>(null);
+  const pitchRef = React.useRef(activePitchContext(doc));
+  pitchRef.current = activePitchContext(doc);
+  const [hasDiag, setHasDiag] = React.useState(false);
   const finishRef = React.useRef<(midi: number, hz: number | null) => void>(() => {});
   const startMicRef = React.useRef<(() => void) | null>(null);
   const remoteTimer = React.useRef<number | null>(null);
@@ -91,6 +121,11 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
   React.useEffect(() => {
     setA4Draft(String(doc.referenceA4Hz));
   }, [doc.referenceA4Hz]);
+
+  React.useEffect(() => {
+    setBandLowDraft(profile?.resonanceLowHz == null ? '' : String(profile.resonanceLowHz));
+    setBandHighDraft(profile?.resonanceHighHz == null ? '' : String(profile.resonanceHighHz));
+  }, [profile?.id, profile?.resonanceLowHz, profile?.resonanceHighHz]);
 
   React.useEffect(() => {
     let cancelled = false;
@@ -140,6 +175,18 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
     sessionRef.current = null;
     const frames = peakFramesRef.current;
     peakFramesRef.current = [];
+    const clip = captureRef.current?.takeMeasurementClip() ?? null;
+    const diagFrames = diagFramesRef.current;
+    diagFramesRef.current = [];
+    if (clip || diagFrames.length > 0) {
+      diagRef.current = {
+        midi,
+        sampleRate: clip?.sampleRate ?? 48000,
+        samples: clip?.samples ?? new Float32Array(),
+        frames: diagFrames
+      };
+      setHasDiag(true);
+    }
     if (hz == null && frames.length === 0) {
       setBanner('소리를 감지하지 못했습니다. 건반을 1–2초 누르고 다시 측정해 주세요.');
       return;
@@ -174,7 +221,11 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
       }
       try {
         const now = Date.now();
-        const frame = readMicFrame(capture, detector, hold, now);
+        const frame = readMicFrame(capture, detector, hold, now, {
+          isResonance: pitchRef.current.isResonance,
+          noteHz: pitchRef.current.noteHz,
+          toleranceCents: pitchRef.current.toleranceCents
+        });
         const hz = frame.frequency;
         if (now - lastUi > 50) {
           lastUi = now;
@@ -182,6 +233,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
         }
         const session = sessionRef.current;
         if (session) {
+          diagFramesRef.current.push({ t: now, hz: frame.frequency, peaks: frame.peaks });
           if (frame.peaks.length > 0) peakFramesRef.current.push(frame.peaks);
           const next = pushCaptureSample(session, now, hz);
           sessionRef.current = next;
@@ -212,6 +264,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
         return;
       }
       detector = createMicPitchDetector(capture.getSampleRate());
+      captureRef.current = capture;
       setMicReady(true);
       setMicError(null);
       raf = requestAnimationFrame(() => loop(gen));
@@ -234,6 +287,7 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
       generation += 1;
       cancelAnimationFrame(raf);
       capture?.cleanup();
+      captureRef.current = null;
       startMicRef.current = null;
     };
   }, []);
@@ -251,12 +305,31 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
     setBanner(null);
     setMeasuringMidi(midi);
     peakFramesRef.current = [];
+    diagFramesRef.current = [];
+    captureRef.current?.beginMeasurementClip();
     sessionRef.current = startCapture(midi, Date.now());
   };
 
   const cancelMeasure = () => {
     sessionRef.current = null;
+    captureRef.current?.discardMeasurementClip();
+    diagFramesRef.current = [];
     setMeasuringMidi(null);
+  };
+
+  const downloadDiagnostic = () => {
+    const diag = diagRef.current;
+    if (!diag) return;
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const base = `piano-measure-${diag.midi}-${stamp}`;
+    if (diag.samples.length > 0) {
+      downloadBytes(`${base}.wav`, encodeWavMono(diag.samples, diag.sampleRate), 'audio/wav');
+    }
+    downloadJson(`${base}.json`, {
+      midi: diag.midi,
+      sampleRate: diag.sampleRate,
+      frames: diag.frames
+    });
   };
 
   const skipNote = (midi: number) => {
@@ -413,6 +486,48 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
               ))}
             </select>
           </label>
+          <label className="calibration-field">
+            공명 낮음 Hz
+            <input
+              type="number"
+              inputMode="decimal"
+              disabled={!profile}
+              placeholder="없음"
+              value={bandLowDraft}
+              onChange={(event) => setBandLowDraft(event.target.value)}
+              onBlur={() => {
+                if (!profile) return;
+                const low = bandLowDraft.trim() === '' ? null : Number(bandLowDraft);
+                const high = bandHighDraft.trim() === '' ? null : Number(bandHighDraft);
+                if (low == null && high == null) {
+                  commit(setResonanceBand(loadProfiles(), profile.id, null, null));
+                } else if (low != null && high != null && Number.isFinite(low) && Number.isFinite(high)) {
+                  commit(setResonanceBand(loadProfiles(), profile.id, low, high));
+                }
+              }}
+            />
+          </label>
+          <label className="calibration-field">
+            공명 높음 Hz
+            <input
+              type="number"
+              inputMode="decimal"
+              disabled={!profile}
+              placeholder="없음"
+              value={bandHighDraft}
+              onChange={(event) => setBandHighDraft(event.target.value)}
+              onBlur={() => {
+                if (!profile) return;
+                const low = bandLowDraft.trim() === '' ? null : Number(bandLowDraft);
+                const high = bandHighDraft.trim() === '' ? null : Number(bandHighDraft);
+                if (low == null && high == null) {
+                  commit(setResonanceBand(loadProfiles(), profile.id, null, null));
+                } else if (low != null && high != null && Number.isFinite(low) && Number.isFinite(high)) {
+                  commit(setResonanceBand(loadProfiles(), profile.id, low, high));
+                }
+              }}
+            />
+          </label>
           <label className="calibration-field calibration-field-grow">
             보정된 음 허용 오차 ±{doc.calibratedToleranceCents}센트 (20–50)
             <input
@@ -490,11 +605,21 @@ export const CalibrationScreen: React.FC<{ onClose: () => void }> = ({ onClose }
           />
         </div>
 
-        {!micReady && (
-          <button type="button" className="btn btn-primary" onClick={() => startMicRef.current?.()}>
-            마이크 켜기
+        <div className="calibration-toolbar">
+          {!micReady && (
+            <button type="button" className="btn btn-primary" onClick={() => startMicRef.current?.()}>
+              마이크 켜기
+            </button>
+          )}
+          <button
+            type="button"
+            className="btn calibration-back"
+            disabled={!hasDiag}
+            onClick={downloadDiagnostic}
+          >
+            측정 원본
           </button>
-        )}
+        </div>
 
         <div className="calibration-list" role="list">
           <div className="calibration-row calibration-row-head" aria-hidden="true">

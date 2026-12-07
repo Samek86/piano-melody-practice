@@ -33,8 +33,14 @@ export function coerceMicTolerance(): {
   };
 }
 
-/** Partials the mic reports instead of the written fundamental. 2× is the octave. */
-export const EXPECTED_NOTE_HARMONIC_RATIOS = [1 / 2, 2, 3] as const;
+/**
+ * Partials the mic reports instead of the written fundamental.
+ * 1/3 and 1/2 are subharmonics, 2× is the octave, 3× is the twelfth.
+ */
+export const EXPECTED_NOTE_HARMONIC_RATIOS = [1 / 3, 1 / 2, 2, 3] as const;
+
+/** A spectrum peak weaker than this is not evidence for a note. */
+export const MATCH_PEAK_MIN_STRENGTH = 0.2;
 
 /**
  * One bad frame must not wipe sustain progress. Long enough to cover a
@@ -78,6 +84,11 @@ export interface NoteMatchingConfig {
   calibratedToleranceCents?: number | (() => number);
   /** Peaks stored for a key. Missing or a single Hz-only note uses frequency matching. */
   peaksForMidi?: (midi: number) => SpectralPeak[] | undefined;
+  /**
+   * Every Hz that should count as this key: a trusted measurement and
+   * standard pitch times the piano's octave offset. Either one can match.
+   */
+  hzTargetsForMidi?: (midi: number) => number[] | undefined;
 }
 
 /** True when centsOff is within [-flatTolerance, +sharpTolerance]. */
@@ -116,7 +127,7 @@ export interface ExpectedFrequencyMatch {
 
 /**
  * True when `detectedHz` is within the cents window of the expected note's
- * pitch class (any octave) or of 1/2×, 2×, or 3× that written note.
+ * pitch class (any octave) or of 1/3×, 1/2×, 2×, or 3× that written note.
  * The 3× term is what lets a D whose loudest partial is A still count as D.
  * The same rule is used for every pitch, not only D.
  */
@@ -146,7 +157,7 @@ export function matchFrequencyToExpected(
 
 /**
  * Accept `detectedHz` when it is within ±tolerance of the stored measurement,
- * or of 1/2×, 2×, or 3× that measurement. The written note's standard pitch
+ * or of 1/3×, 1/2×, 2×, or 3× that measurement. The written note's standard pitch
  * is not consulted — a key whose mic reading sits on another note still matches
  * only around the stored Hz.
  */
@@ -172,6 +183,24 @@ export function matchCalibratedFrequency(
   const pool = inWindow.length > 0 ? inWindow : candidates;
   pool.sort((a, b) => Math.abs(a) - Math.abs(b));
   return { matched: inWindow.length > 0, centsOff: pool[0] };
+}
+
+/** Smallest absolute cents from `detectedHz` to any target times any ratio. */
+export function bestAbsCents(
+  detectedHz: number,
+  targets: number[],
+  ratios: readonly number[]
+): number {
+  if (!(detectedHz > 0) || targets.length === 0) return Number.POSITIVE_INFINITY;
+  let best = Number.POSITIVE_INFINITY;
+  for (const target of targets) {
+    if (!(target > 0)) continue;
+    for (const ratio of ratios) {
+      const cents = Math.abs(1200 * Math.log2(detectedHz / (target * ratio)));
+      if (cents < best) best = cents;
+    }
+  }
+  return best;
 }
 
 const RELEASE_DIP_RATIO = 0.75;
@@ -212,6 +241,14 @@ export class NoteMatcher {
     return hz;
   }
 
+  /** Trusted measurement and standard×offset. Empty when the key is not calibrated. */
+  private targetsFor(midi: number): number[] {
+    const listed = this.config.hzTargetsForMidi?.(midi);
+    if (listed && listed.length > 0) return listed.filter((hz) => hz > 0);
+    const measured = this.measuredHz(midi);
+    return measured != null ? [measured] : [];
+  }
+
   private storedPeaks(midi: number): SpectralPeak[] | undefined {
     const peaks = this.config.peaksForMidi?.(midi);
     if (!peaks || peaks.length < 2) return undefined;
@@ -247,8 +284,66 @@ export class NoteMatcher {
     this.livePeaks = aggregated?.peaks ?? [];
   }
 
+  /**
+   * A recurring peak counts when it sits on this key's expected Hz
+   * (or 1/3, 1/2, 2, 3 times that) with real strength, and a semitone
+   * neighbor does not explain that peak better. A harmonic-only explanation
+   * loses to another key's fundamental, so an octave does not steal the note.
+   */
+  private matchAggregatedPeaks(midi: number): ExpectedFrequencyMatch | null {
+    if (this.livePeaks.length === 0) return null;
+    const targets = this.targetsFor(midi);
+    if (targets.length === 0) return null;
+    const tolerance = this.calibratedTolerance();
+    const ratios = [1, ...EXPECTED_NOTE_HARMONIC_RATIOS];
+    for (const peak of this.livePeaks) {
+      if (!(peak.strength >= MATCH_PEAK_MIN_STRENGTH)) continue;
+      const explained = bestAbsCents(peak.hz, targets, ratios);
+      if (explained > tolerance) continue;
+      const onFundamental = bestAbsCents(peak.hz, targets, [1]) <= tolerance;
+      if (!onFundamental) {
+        let claimedByFundamental = false;
+        for (let other = 0; other <= 127; other += 1) {
+          if (other === midi) continue;
+          const otherTargets = this.targetsFor(other);
+          if (otherTargets.length === 0) continue;
+          if (bestAbsCents(peak.hz, otherTargets, [1]) <= tolerance) {
+            claimedByFundamental = true;
+            break;
+          }
+        }
+        if (claimedByFundamental) continue;
+      }
+      let neighborBetter = false;
+      for (const neighbor of [midi - 1, midi + 1]) {
+        const neighborTargets = this.targetsFor(neighbor);
+        if (neighborTargets.length === 0) continue;
+        if (bestAbsCents(peak.hz, neighborTargets, ratios) < explained) {
+          neighborBetter = true;
+          break;
+        }
+      }
+      if (neighborBetter) continue;
+      return { matched: true, centsOff: explained };
+    }
+    return null;
+  }
+
+  private matchTargets(detectedFrequency: number, midi: number): ExpectedFrequencyMatch {
+    const targets = this.targetsFor(midi);
+    const tolerance = this.calibratedTolerance();
+    let best: ExpectedFrequencyMatch = { matched: false, centsOff: Number.POSITIVE_INFINITY };
+    for (const hz of targets) {
+      const result = matchCalibratedFrequency(detectedFrequency, hz, tolerance);
+      const closer = Math.abs(result.centsOff) < Math.abs(best.centsOff);
+      if (result.matched && (!best.matched || closer)) best = result;
+      else if (!best.matched && closer) best = result;
+    }
+    return best;
+  }
+
   private evaluateFrequency(
-    detectedFrequency: number,
+    detectedFrequency: number | null,
     midi: number,
     a4: number,
     flatToleranceCents: number,
@@ -265,15 +360,18 @@ export class NoteMatcher {
       if (judgement.matched) {
         return { matched: true, centsOff: judgement.centsOff };
       }
-      // A tie falls through to Hz. A clear loss to another key does not.
+      // A tie falls through to peaks and Hz. A clear loss to another key does not.
       if (!judgement.ambiguous) {
         return { matched: false, centsOff: judgement.centsOff };
       }
     }
-    const measured = this.measuredHz(midi);
-    if (measured != null) {
-      const tolerance = this.calibratedTolerance();
-      return matchCalibratedFrequency(detectedFrequency, measured, tolerance);
+    const fromPeaks = this.matchAggregatedPeaks(midi);
+    if (fromPeaks?.matched) return fromPeaks;
+    if (detectedFrequency == null) {
+      return { matched: false, centsOff: 200 };
+    }
+    if (this.targetsFor(midi).length > 0) {
+      return this.matchTargets(detectedFrequency, midi);
     }
     return matchFrequencyToExpected(
       detectedFrequency,
@@ -375,23 +473,22 @@ export class NoteMatcher {
 
     const a4 = this.resolveA4();
     const { flatToleranceCents, sharpToleranceCents } = this.getCentsToleranceBounds();
+    const detected = detectedFrequency != null && detectedFrequency > 0 ? detectedFrequency : null;
 
-    if (!detectedFrequency) {
+    // Silence with no spectrum cannot start a note. A null tracker reading can
+    // still match when the last 180 ms of peaks contain the expected Hz.
+    if (detected == null && this.livePeaks.length === 0) {
       return this.holdOrResetSustain(now, null, null);
     }
 
-    // A key with a stored fingerprint is accepted when its partials fit the live
-    // spectrum better than the other calibrated keys. A key with only a stored
-    // Hz (older profiles) stays on that Hz ±N, including 1/2×, 2×, and 3×.
-    // Uncalibrated notes stay on standard pitch ±100¢.
     const evaluation = this.evaluateFrequency(
-      detectedFrequency,
+      detected,
       this.currentTargetNote,
       a4,
       flatToleranceCents,
       sharpToleranceCents
     );
-    const detectedMidi = frequencyToMidi(detectedFrequency, a4);
+    const detectedMidi = detected != null ? frequencyToMidi(detected, a4) : null;
 
     // Still holding the note we just accepted, including its octave and 3rd harmonic.
     // Otherwise a D that the mic reports as A clears the repeat gate and skips ahead.
@@ -406,7 +503,7 @@ export class NoteMatcher {
       if (held.matched) {
         this.matchStartTime = null;
         this.lastInWindowAt = null;
-        return this.createResult(false, 0, detectedMidi, evaluation.centsOff);
+        return this.createResult(false, 0, detectedMidi ?? undefined, evaluation.centsOff);
       }
       this.clearReleaseGate();
     }
@@ -433,7 +530,7 @@ export class NoteMatcher {
       return this.createResult(true, sustainedMs, this.currentTargetNote, evaluation.centsOff);
     }
 
-    return this.createResult(false, sustainedMs, detectedMidi, evaluation.centsOff);
+    return this.createResult(false, sustainedMs, detectedMidi ?? undefined, evaluation.centsOff);
   }
 
   /**

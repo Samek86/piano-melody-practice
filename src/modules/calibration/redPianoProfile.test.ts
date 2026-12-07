@@ -4,7 +4,7 @@ import { afterEach, beforeEach, test } from 'node:test';
 import { NoteMatcher } from '../game/NoteMatcher.ts';
 import { midiToFrequency } from '../../utils.ts';
 import { fingerprintsForJudging, type SpectralPeak } from './fingerprint.ts';
-import { estimateOffsetRatio, judgingHzByMidi } from './octaveOffset.ts';
+import { activePitchContext, estimateOffsetRatio, judgingHzByMidi } from './octaveOffset.ts';
 import {
   fingerprintsByMidi,
   measuredHzByMidi,
@@ -30,10 +30,10 @@ afterEach(() => {
 });
 
 function matcherFor(document: PianoProfileDocument) {
-  const judging = judgingHzByMidi(document);
+  const pitch = activePitchContext(document);
   const peaks = fingerprintsForJudging(
     fingerprintsByMidi(document),
-    judging,
+    pitch.fundamentals,
     document.calibratedToleranceCents
   );
   return new NoteMatcher({
@@ -43,14 +43,15 @@ function matcherFor(document: PianoProfileDocument) {
     a4Hz: 445,
     getA4Hz: () => document.referenceA4Hz,
     calibratedToleranceCents: document.calibratedToleranceCents,
-    measuredHzForMidi: (midi) => judging.get(midi),
+    measuredHzForMidi: (midi) => pitch.fundamentals.get(midi),
+    hzTargetsForMidi: (midi) => pitch.targets.get(midi),
     peaksForMidi: (midi) => peaks.get(midi)
   });
 }
 
 function tick(
   matcher: NoteMatcher,
-  freq: number,
+  freq: number | null,
   peaks: SpectralPeak[],
   ms = 80
 ) {
@@ -164,4 +165,64 @@ test('a profile saved before fingerprints still loads', () => {
   const loaded = sanitizeProfileDocument({ ...source, profiles: [profile] });
   assert.equal(loaded.profiles[0].notes['53'], 703.125);
   assert.deepEqual(loaded.profiles[0].fingerprints, {});
+  assert.equal(document.profiles[0].resonanceLowHz, null);
+  assert.equal(document.profiles[0].resonanceHighHz, null);
+});
+
+test('2117 Hz plus body resonance matches C5 at equal and louder body levels', () => {
+  const document = sanitizeProfileDocument(fixture);
+  for (const ratio of [0.5, 1, 1.5]) {
+    const loudest = Math.max(1, ratio, ratio * 0.9);
+    const peaks: SpectralPeak[] = [
+      { hz: 2117, strength: 1 / loudest },
+      { hz: 302, strength: ratio / loudest },
+      { hz: 269, strength: (ratio * 0.9) / loudest }
+    ];
+    const heard = ratio >= 1 ? 302 : 2117;
+    const matcher = matcherFor(document);
+    matcher.setTargetNote(72);
+    assert.equal(tick(matcher, heard, peaks).matched, true, `detected ${heard} at ratio ${ratio}`);
+
+    for (const other of [71, 73]) {
+      const neighbor = matcherFor(document);
+      neighbor.setTargetNote(other);
+      assert.equal(tick(neighbor, heard, peaks).matched, false, `ratio ${ratio} vs ${other}`);
+    }
+  }
+  const fromPeaks = matcherFor(document);
+  fromPeaks.setTargetNote(72);
+  const loudBody: SpectralPeak[] = [
+    { hz: 302, strength: 1 },
+    { hz: 269, strength: 0.9 },
+    { hz: 2117, strength: 1 / 1.5 }
+  ];
+  assert.equal(tick(fromPeaks, null, loudBody).matched, true);
+
+  const targets = activePitchContext(document).targets.get(72) ?? [];
+  assert.ok(targets.every((hz) => Math.abs(hz - 48000 / 68) > 20));
+});
+
+test('G#3 and B3 match both the 4× offset and the stored 6× measurement', () => {
+  const document = sanitizeProfileDocument(fixture);
+  for (const midi of [56, 59]) {
+    for (const multiple of [4, 6]) {
+      const hz = multiple * midiToFrequency(midi, 445);
+      const peaks: SpectralPeak[] = [
+        { hz, strength: 1 },
+        { hz: hz * 2, strength: 0.4 }
+      ];
+      const matcher = matcherFor(document);
+      matcher.setTargetNote(midi);
+      assert.equal(tick(matcher, hz, peaks).matched, true, `midi ${midi} ×${multiple}`);
+      for (const other of [midi - 1, midi + 1]) {
+        const neighbor = matcherFor(document);
+        neighbor.setTargetNote(other);
+        assert.equal(
+          tick(neighbor, hz, peaks).matched,
+          false,
+          `midi ${midi} ×${multiple} vs ${other}`
+        );
+      }
+    }
+  }
 });

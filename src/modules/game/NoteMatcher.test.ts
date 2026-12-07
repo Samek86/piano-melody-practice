@@ -293,6 +293,13 @@ test('D4 detected as its octave, 2nd harmonic, or half frequency matches', () =>
   assert.equal(attempt(74, midiToFrequency(74, 440) * 2).matched, true);
 });
 
+test('a subharmonic at one third of the target still matches', () => {
+  const d4 = midiToFrequency(62, 440);
+  assert.equal(attempt(62, d4 / 3).matched, true);
+  assert.equal(attempt(62, freqCents(d4 / 3, 40)).matched, true);
+  assert.equal(attempt(62, freqCents(d4 / 3, 120)).matched, false);
+});
+
 test('D4 and D5 detected as the 3rd harmonic still match', () => {
   const d4 = midiToFrequency(62, 440);
   const d5 = midiToFrequency(74, 440);

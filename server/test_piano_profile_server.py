@@ -74,6 +74,21 @@ class ProfileStoreTests(unittest.TestCase):
             self.assertEqual(len(peaks), 3)
             self.assertEqual(saved_fp['profiles'][0]['notes']['62'], 706)
 
+            banded = profiles('공명', 440.0)
+            banded['profiles'][0]['resonanceLowHz'] = 250
+            banded['profiles'][0]['resonanceHighHz'] = 340
+            save_profiles(root, banded, when)
+            with open(os.path.join(root, 'piano-profiles', 'profiles.json'), encoding='utf-8') as handle:
+                saved_band = json.load(handle)
+            self.assertEqual(saved_band['profiles'][0]['resonanceLowHz'], 250)
+            self.assertEqual(saved_band['profiles'][0]['resonanceHighHz'], 340)
+
+            broken = profiles('깨짐', 440.0)
+            broken['profiles'][0]['resonanceLowHz'] = 400
+            broken['profiles'][0]['resonanceHighHz'] = 100
+            with self.assertRaises(ValueError):
+                save_profiles(root, broken, when)
+
             inverted = profiles('나쁨', 440.0)
             inverted['profiles'][0]['lowMidi'] = 84
             inverted['profiles'][0]['highMidi'] = 53

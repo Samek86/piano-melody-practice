@@ -56,4 +56,7 @@ test('both screens read the mic only through the shared frame reader', () => {
   assert.doesNotMatch(calibration, /fingerprint\?\.hz/);
   assert.match(calibration, /hzToStore\(hz\)/);
   assert.match(calibration, /void pushRemote\(\)/);
+  assert.match(calibration, /측정 원본/);
+  assert.doesNotMatch(practice, /측정 원본/);
+  assert.doesNotMatch(practice, /encodeWavMono/);
 });

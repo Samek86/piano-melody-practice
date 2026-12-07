@@ -1,4 +1,5 @@
-import { resolveMicFrequency, YIN_HOLDOVER_MS } from '../../utils.ts';
+import { YIN_HOLDOVER_MS } from '../../utils.ts';
+import { chooseMicFrequency } from './chooseMicFrequency.ts';
 import { AudioCapture } from './AudioCapture.ts';
 import {
   MIC_SPECTRUM_OPTIONS,
@@ -41,7 +42,8 @@ export function readMicFrame(
   capture: AudioCapture,
   detector: PitchDetector,
   hold: MicHoldState,
-  now = Date.now()
+  now = Date.now(),
+  pitch?: { isResonance?: (hz: number) => boolean; noteHz?: number[]; toleranceCents?: number }
 ): MicFrame {
   const level = capture.getLevel();
   const spectrum = capture.getSpectrumPeak({ ...MIC_SPECTRUM_OPTIONS });
@@ -52,14 +54,23 @@ export function readMicFrame(
   const buffer = capture.getAudioBuffer();
   const yinResult = buffer ? detector.detect(buffer) : null;
   const yinFreq = yinResult?.trusted === false ? null : (yinResult?.frequency ?? null);
-  if (yinFreq != null) {
+  const resonance = pitch?.isResonance ?? (() => false);
+  if (yinFreq != null && !resonance(yinFreq)) {
     hold.lastYin = { freq: yinFreq, at: now };
   }
   const recentYin =
     yinFreq == null && hold.lastYin && now - hold.lastYin.at <= YIN_HOLDOVER_MS
       ? hold.lastYin.freq
       : null;
-  const resolved = resolveMicFrequency(yinFreq, spectrum.frequency, recentYin);
+  const resolved = chooseMicFrequency({
+    yinHz: yinFreq,
+    fftHz: spectrum.frequency,
+    recentYinHz: recentYin,
+    peaks,
+    isResonance: resonance,
+    noteHz: pitch?.noteHz,
+    toleranceCents: pitch?.toleranceCents
+  });
   const frequency = resolved.frequency;
   const clarity = yinFreq != null ? (yinResult?.clarity ?? 0.7) : frequency != null ? 0.7 : 0;
   return {
