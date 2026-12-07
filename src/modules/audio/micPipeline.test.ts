@@ -49,4 +49,8 @@ test('both screens read the mic only through the shared frame reader', () => {
   assert.doesNotMatch(practice, /<PitchMonitor/);
   assert.match(calibration, /<PitchMonitor/);
   assert.doesNotMatch(practice, /micDebug/);
+  assert.doesNotMatch(calibration, /measurementWarning/);
+  assert.doesNotMatch(calibration, /collisionWarningText/);
+  assert.doesNotMatch(calibration, /가깝습니다/);
+  assert.doesNotMatch(calibration, /다른 음처럼/);
 });

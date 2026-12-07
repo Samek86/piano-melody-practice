@@ -58,6 +58,22 @@ class ProfileStoreTests(unittest.TestCase):
             self.assertEqual(profile['notes']['53'], 80)
             self.assertEqual(profile['notes']['84'], 4000)
 
+            fingerprinted = profiles('지문', 706.0)
+            fingerprinted['profiles'][0]['fingerprints'] = {
+                '53': [
+                    {'hz': 706.0, 'strength': 1},
+                    {'hz': 353.0, 'strength': 0.4},
+                    {'hz': 177.0, 'strength': 0.2},
+                ]
+            }
+            save_profiles(root, fingerprinted, when)
+            with open(os.path.join(root, 'piano-profiles', 'profiles.json'), encoding='utf-8') as handle:
+                saved_fp = json.load(handle)
+            peaks = saved_fp['profiles'][0]['fingerprints']['53']
+            self.assertEqual(peaks[0]['hz'], 706)
+            self.assertEqual(len(peaks), 3)
+            self.assertEqual(saved_fp['profiles'][0]['notes']['62'], 706)
+
             inverted = profiles('나쁨', 440.0)
             inverted['profiles'][0]['lowMidi'] = 84
             inverted['profiles'][0]['highMidi'] = 53

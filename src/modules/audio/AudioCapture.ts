@@ -1,5 +1,6 @@
 // Audio capture module
 import { foldHarmonicPeak, peakProminenceDb } from './harmonicFold.ts';
+import { peaksFromSpectrum, type SpectralPeak } from './spectralPeaks.ts';
 
 export class AudioCapture {
   private audioContext: AudioContext | null = null;
@@ -118,6 +119,23 @@ export class AudioCapture {
     }
     
     return { peakDb: bestDb, frequency };
+  }
+
+  /**
+   * Strongest partials in the same band as getSpectrumPeak, without folding
+   * them into one fundamental. Calibration stores these; practice compares them.
+   */
+  getSpectrumPeaks(options?: { minHz?: number; maxHz?: number; limit?: number }): SpectralPeak[] {
+    if (!this.analyser || !this.freqBuffer || !this.audioContext) return [];
+    this.analyser.getFloatFrequencyData(this.freqBuffer as unknown as Float32Array<ArrayBuffer>);
+    const binHz = this.audioContext.sampleRate / this.analyser.fftSize;
+    return peaksFromSpectrum(
+      this.freqBuffer,
+      binHz,
+      options?.minHz ?? 90,
+      options?.maxHz ?? 2000,
+      options?.limit ?? 8
+    );
   }
 
   /** Calculate how prominent the peak is compared to neighboring bins */

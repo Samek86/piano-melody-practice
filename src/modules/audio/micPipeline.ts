@@ -5,6 +5,7 @@ import {
   micPitchDetectorConfig
 } from './micPipelineConfig.ts';
 import { PitchDetector } from './PitchDetector.ts';
+import type { SpectralPeak } from './spectralPeaks.ts';
 
 export {
   MIC_PITCH_DETECTOR_OPTIONS,
@@ -28,6 +29,8 @@ export interface MicFrame {
   peak: number;
   peakDb: number;
   levelPct: number;
+  /** Partials from the same FFT frame. Empty when the spectrum is quiet. */
+  peaks: SpectralPeak[];
 }
 
 /**
@@ -42,6 +45,10 @@ export function readMicFrame(
 ): MicFrame {
   const level = capture.getLevel();
   const spectrum = capture.getSpectrumPeak({ ...MIC_SPECTRUM_OPTIONS });
+  const peaks = capture.getSpectrumPeaks({
+    minHz: MIC_SPECTRUM_OPTIONS.minHz,
+    maxHz: MIC_SPECTRUM_OPTIONS.maxHz
+  });
   const buffer = capture.getAudioBuffer();
   const yinResult = buffer ? detector.detect(buffer) : null;
   const yinFreq = yinResult?.frequency ?? null;
@@ -61,6 +68,7 @@ export function readMicFrame(
     clarity,
     peak: level.peak,
     peakDb: spectrum.peakDb,
-    levelPct: Math.min(100, Math.round(level.peak * 400))
+    levelPct: Math.min(100, Math.round(level.peak * 400)),
+    peaks
   };
 }
